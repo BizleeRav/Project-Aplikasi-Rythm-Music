@@ -1,14 +1,14 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "desktop": {
-    "version": "1.2.0",
+    "version": "1.3.0",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "Gameplay Laptop Baru v1.2.0: 360° Orbital Vinyl Deflector (putar mouse menangkap orb irama, spiral ribbon, klik beat emas & gelombang 360° sinkron beat)."
+    "notes": "AuraBeat v1.3.0: Aurora Overdrive x2, Radial Starfield & Beat Pulses, Aim-Lock Glint, Combo Milestones, HUD Animations & Ribbon Flow yang lebih dinamis."
   },
   "android": {
-    "versionCode": 3,
-    "versionName": "1.2.0",
+    "versionCode": 4,
+    "versionName": "1.3.0",
     "apkUrl": "https://project-aplikasi-rythm-music.vercel.app/download/AuraBeat.apk",
-    "notes": "Gameplay Laptop Baru v1.2.0: 360° Orbital Vinyl Deflector (putar mouse menangkap orb irama, spiral ribbon, klik beat emas & gelombang 360° sinkron beat)."
+    "notes": "AuraBeat v1.3.0: Aurora Overdrive x2, Radial Starfield & Beat Pulses, Aim-Lock Glint, Combo Milestones, HUD Animations & Ribbon Flow yang lebih dinamis."
   }
 }

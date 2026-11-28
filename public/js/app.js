@@ -164,6 +164,8 @@
     hudCombo: document.getElementById('hud-combo'),
     hudScore: document.getElementById('hud-score'),
     hudAcc: document.getElementById('hud-acc'),
+    hudOdBar: document.getElementById('hud-overdrive-bar'),
+    hudOdFill: document.getElementById('hud-od-fill'),
     hudBars: document.getElementById('hud-musedash-bars'),
     hudHpFill: document.getElementById('hud-hp-fill'),
     hudFeverFill: document.getElementById('hud-fever-fill'),
@@ -484,6 +486,8 @@
     return `${getApiBase()}/api/stream-audio?${params.toString()}`;
   }
 
+  const PREVIEW_EQ_HTML = '<span class="eq-bars"><i></i><i></i><i></i></span> Stop';
+
   function togglePreview() {
     if (!state.selectedTrack || state.selectedTrack.isLocal) return;
     if (state.previewingId === state.selectedTrack.id) {
@@ -491,8 +495,8 @@
       return;
     }
     state.previewingId = state.selectedTrack.id;
-    dom.btnDeskPreview.textContent = '■ Stop';
-    dom.btnMobPreview.textContent = '■';
+    dom.btnDeskPreview.innerHTML = PREVIEW_EQ_HTML;
+    dom.btnMobPreview.innerHTML = '<span class="eq-bars"><i></i><i></i><i></i></span>';
     global.soundEngine.playPreview(getStreamUrl(state.selectedTrack), () => {
       state.previewingId = null;
       dom.btnDeskPreview.textContent = '▶ Preview';
@@ -581,8 +585,11 @@
     dom.hudTitle.textContent = track.title;
     dom.hudBadge.textContent = `${state.difficulty.toUpperCase()} • ${chart.bpm} BPM`;
     dom.hudCombo.textContent = '0';
+    dom.hudCombo.classList.remove('combo-tier-1', 'combo-tier-2', 'combo-pop');
     dom.hudScore.textContent = '0000000';
     dom.hudAcc.textContent = '100.0%';
+    dom.hudOdBar.classList.toggle('hidden', state.mode !== 'orbital');
+    dom.hudOdFill.style.width = '0%';
     dom.hudBars.classList.toggle('hidden', state.mode !== 'musedash');
     dom.hudHpFill.style.width = '100%';
     dom.hudFeverFill.style.width = '0%';
@@ -603,11 +610,25 @@
     state.engine.start();
   }
 
+  let lastRenderedCombo = 0;
+
   function updateHud(hud) {
-    dom.hudCombo.textContent = String(hud.combo || 0);
+    const comboVal = hud.combo || 0;
+    dom.hudCombo.textContent = String(comboVal);
+    dom.hudCombo.classList.toggle('combo-tier-1', comboVal >= 25 && comboVal < 50 && !hud.overdriveActive);
+    dom.hudCombo.classList.toggle('combo-tier-2', comboVal >= 50 || Boolean(hud.overdriveActive) || Boolean(hud.feverActive));
+    if (comboVal > lastRenderedCombo) {
+      dom.hudCombo.classList.remove('combo-pop');
+      void dom.hudCombo.offsetWidth;
+      dom.hudCombo.classList.add('combo-pop');
+    }
+    lastRenderedCombo = comboVal;
+
     dom.hudScore.textContent = String(hud.score || 0).padStart(7, '0');
     dom.hudAcc.textContent = `${Number(hud.accuracy || 100).toFixed(1)}%`;
-    if (state.mode === 'musedash') {
+    if (state.mode === 'orbital') {
+      dom.hudOdFill.style.width = `${Math.max(0, Math.min(100, hud.overdrive || 0))}%`;
+    } else if (state.mode === 'musedash') {
       const hpPct = Math.max(0, Math.min(100, ((hud.hp || 0) / (hud.maxHp || 250)) * 100));
       dom.hudHpFill.style.width = `${hpPct}%`;
       dom.hudFeverFill.style.width = `${Math.max(0, Math.min(100, hud.fever || 0))}%`;
@@ -652,7 +673,11 @@
     const grade = computeGrade(res.accuracy, res.failed);
     const isNewBest = !res.failed && saveScore(track.id, state.mode, state.difficulty, res);
 
-    document.getElementById('res-grade').textContent = grade;
+    const gradeEl = document.getElementById('res-grade');
+    gradeEl.textContent = grade;
+    gradeEl.classList.remove('grade-stamp');
+    void gradeEl.offsetWidth;
+    gradeEl.classList.add('grade-stamp');
     document.getElementById('res-status-pill').textContent = res.failed ? 'STAGE FAILED' : 'STAGE CLEAR';
     document.getElementById('res-title').textContent = track.title;
     document.getElementById('res-sub').textContent = `${state.difficulty.toUpperCase()} • ${chart.bpm} BPM`;

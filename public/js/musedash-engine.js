@@ -47,6 +47,7 @@
       this.fever = 0;
       this.feverActive = false;
       this.feverTimeLeft = 0;
+      this.lastMilestone = 0;
 
       this.runnerLane = 1;
       this.runnerY = 0;
@@ -60,6 +61,7 @@
 
       this.particles = [];
       this.popups = [];
+      this.milestones = [];
       this.afterimages = [];
       this.stars = this._initStars(42);
 
@@ -338,11 +340,23 @@
       const color = label === 'PERFECT' ? '#05d594' : '#38bdf8';
       this._spawnParticles(this.hitX, y, color, label === 'PERFECT' ? 12 : 7);
       this.popups.push({ text: label, color, x: this.hitX + 20, y: y - 40, alpha: 1 });
+      if (this.combo > 0 && this.combo !== this.lastMilestone &&
+          (this.combo === 25 || this.combo === 50 || this.combo % 50 === 0)) {
+        this.lastMilestone = this.combo;
+        this.sound.playSfx('spinTick', 0.85);
+        this.milestones.push({
+          text: `${this.combo} COMBO!`,
+          color: this.combo >= 50 ? '#ffd166' : '#05d594',
+          y: this.height * 0.22,
+          alpha: 1.4
+        });
+      }
       this._emitHud();
     }
 
     _registerMiss(y) {
       this.combo = 0;
+      this.lastMilestone = 0;
       this.miss++;
       this.hp = Math.max(0, this.hp - 18);
       this.screenShake = 6;
@@ -515,6 +529,7 @@
       this._renderRunner(ctx, songTime, dt);
       this._renderEffects(ctx, dt);
       this._renderTouchHints(ctx, w, h);
+      this._renderProgressBar(ctx, w, h, songTime);
       this._renderLeadIn(ctx, w, h, songTime);
 
       ctx.restore();
@@ -558,10 +573,22 @@
       }
 
       const scroll = (Math.max(0, songTime) * 75 * this.noteSpeed) % 160;
-      ctx.fillStyle = this.feverActive ? 'rgba(5, 213, 148, 0.12)' : 'rgba(56, 189, 248, 0.08)';
+      ctx.fillStyle = this.feverActive ? 'rgba(5, 213, 148, 0.14)' : 'rgba(56, 189, 248, 0.08)';
       for (let x = -scroll; x < w + 160; x += 80) {
         const bh = 48 + ((Math.round((x + scroll) / 80) * 37) % 85) + spec.bass * 32;
         ctx.fillRect(x, this.groundY + 32 - bh, 56, bh);
+      }
+
+      // Beat-pulsing vertical grid lines
+      const beatPhase = Math.max(0, ((songTime * this.bpm) / 60) % 1);
+      const gridAlpha = 0.04 + Math.pow(1 - beatPhase, 2.5) * 0.08;
+      ctx.strokeStyle = this.feverActive ? `rgba(255, 209, 102, ${gridAlpha * 1.4})` : `rgba(56, 189, 248, ${gridAlpha})`;
+      ctx.lineWidth = 1;
+      for (let gx = (w - (Math.max(0, songTime) * 180 * this.noteSpeed) % 120); gx > 0; gx -= 120) {
+        ctx.beginPath();
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, h);
+        ctx.stroke();
       }
     }
 
@@ -798,6 +825,32 @@
         ctx.fillText(pop.text, pop.x, pop.y);
         ctx.globalAlpha = 1;
       }
+
+      for (let i = this.milestones.length - 1; i >= 0; i--) {
+        const m = this.milestones[i];
+        m.y -= 14 * dt;
+        m.alpha -= dt * 0.85;
+        if (m.alpha <= 0) {
+          this.milestones.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, m.alpha);
+        ctx.font = '800 20px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = m.color;
+        ctx.fillText(m.text, this.width * 0.5, m.y);
+        ctx.restore();
+      }
+    }
+
+    _renderProgressBar(ctx, w, h, songTime) {
+      if (songTime <= 0 || this.duration <= 0) return;
+      const pct = Math.max(0, Math.min(1, songTime / this.duration));
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.fillRect(0, h - 3, w, 3);
+      ctx.fillStyle = this.feverActive ? '#ffd166' : '#05d594';
+      ctx.fillRect(0, h - 3, w * pct, 3);
     }
 
     _renderTouchHints(ctx, w, h) {

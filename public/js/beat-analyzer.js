@@ -6,8 +6,8 @@
 (function (global) {
   'use strict';
 
-  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v3';
-  const CACHE_PREFIX = 'aurabeat_chart_v3_';
+  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v4';
+  const CACHE_PREFIX = 'aurabeat_chart_v4_';
   const MAX_CACHED_CHARTS = 40;
 
   const DIFFICULTY_PRESETS = {
@@ -511,12 +511,18 @@
 
         const dt = i > 0 ? (pk.time - peaks[i - 1].time) : 0.4;
         const band = pk.lowBand * 1.05 >= pk.highBand ? 'low' : 'high';
-        if (dt > 0.72 || (band !== prevBand && i % 3 === 0)) {
+        if (dt > 0.72) {
+          spinDir *= -1;
+        } else if (difficulty !== 'easy' && band !== prevBand && dt > features.beatPeriod * 0.6) {
+          // Pendulum swing on alternating kick/snare groove
           spinDir *= -1;
         }
         prevBand = band;
 
-        const stepRad = clamp((dt / 0.45) * maxStepRad * 0.65, minStepRad, maxStepRad);
+        const isFastStream = dt <= features.beatPeriod * 0.6;
+        const stepRad = isFastStream
+          ? clamp((dt / features.beatPeriod) * 0.58, (20 * Math.PI) / 180, (34 * Math.PI) / 180)
+          : clamp((dt / 0.45) * maxStepRad * 0.65, minStepRad, maxStepRad);
         curAngle = (curAngle + spinDir * stepRad + Math.PI * 4) % (Math.PI * 2);
         const angleRounded = Math.round(curAngle * 1000) / 1000;
 
@@ -524,12 +530,12 @@
         const gapToNext = nextPk ? (nextPk.time - pk.time) : 1.5;
 
         // Spiral Ribbon on sustained energy
-        if (preset.allowSlider && gapToNext >= 0.60 && pk.energy > 0.036) {
-          const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.38 * fps));
-          if (energy[checkFrame] >= pk.energy * 0.74) {
-            const ribDur = clamp(gapToNext - 0.20, 0.45, 1.15);
+        if (preset.allowSlider && gapToNext >= 0.54 && pk.energy > 0.032) {
+          const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.36 * fps));
+          if (energy[checkFrame] >= pk.energy * 0.62) {
+            const ribDur = clamp(gapToNext - 0.18, 0.42, 1.25);
             const endTime = Math.round((pk.time + ribDur) * 1000) / 1000;
-            const sweepRad = clamp(ribDur * 1.35, 0.6, 1.8) * spinDir;
+            const sweepRad = clamp(ribDur * 1.4, 0.65, 1.95) * spinDir;
             const endAngle = (curAngle + sweepRad + Math.PI * 4) % (Math.PI * 2);
             curAngle = endAngle;
             lastEndTime = endTime;
@@ -568,10 +574,13 @@
         });
       }
 
-      // 1-2 Climax 360° Bass Waves in Medium / Hard
-      if (preset.allowClimax && features.duration > 38) {
+      // 1-2 Climax 360° Bass Waves in Medium / Hard on songs > 30s
+      if (preset.allowClimax && features.duration > 30) {
         const maxWaves = difficulty === 'hard' ? 2 : 1;
-        const climaxes = this._findClimaxWindows(features, 26, maxWaves, 1.38);
+        let climaxes = this._findClimaxWindows(features, 26, maxWaves, 1.28);
+        if (!climaxes.length && features.duration > 32) {
+          climaxes = [{ startTime: features.duration * 0.55 }];
+        }
         for (const c of climaxes) {
           // Snap wave to nearest beat grid
           const stepSec = features.beatPeriod * 0.5;
