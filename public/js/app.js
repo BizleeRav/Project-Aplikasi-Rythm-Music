@@ -1,7 +1,7 @@
 /**
  * AuraBeat App Controller v1.1.0
  * Strict Platform Isolation:
- *   - Desktop (.exe / PC) -> Desktop Lobby + CursorEngine (Mouse Cursor Rhythm)
+ *   - Desktop (.exe / PC) -> Desktop Lobby + OrbitalEngine (360° Orbital Vinyl Deflector)
  *   - Mobile (.apk / Phone) -> Mobile Landscape Carousel Lobby + MuseDashEngine
  */
 (function (global) {
@@ -28,7 +28,7 @@
 
   const state = {
     isMobile: isMobilePlatform,
-    mode: isMobilePlatform ? 'musedash' : 'cursor',
+    mode: isMobilePlatform ? 'musedash' : 'orbital',
     difficulty: 'medium',
     genre: 'anime',
     tracks: [],
@@ -555,8 +555,8 @@
     let chart = global.beatAnalyzer.getCachedChart(track.id, state.mode, state.difficulty);
     if (!chart) {
       const features = global.beatAnalyzer.analyzeAudioBuffer(buffer);
-      chart = state.mode === 'cursor'
-        ? global.beatAnalyzer.generateCursorChart(features, state.difficulty)
+      chart = state.mode === 'orbital'
+        ? global.beatAnalyzer.generateOrbitalChart(features, state.difficulty)
         : global.beatAnalyzer.generateMuseDashChart(features, state.difficulty);
       global.beatAnalyzer.saveCachedChart(track.id, state.mode, state.difficulty, chart);
     }
@@ -587,7 +587,7 @@
     dom.hudHpFill.style.width = '100%';
     dom.hudFeverFill.style.width = '0%';
 
-    const EngineClass = state.mode === 'cursor' ? global.CursorEngine : global.MuseDashEngine;
+    const EngineClass = state.mode === 'orbital' ? global.OrbitalEngine : global.MuseDashEngine;
     state.engine = new EngineClass({
       canvas: dom.canvas,
       soundEngine: global.soundEngine,

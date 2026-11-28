@@ -6,8 +6,8 @@
 (function (global) {
   'use strict';
 
-  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v2';
-  const CACHE_PREFIX = 'aurabeat_chart_v2_';
+  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v3';
+  const CACHE_PREFIX = 'aurabeat_chart_v3_';
   const MAX_CACHED_CHARTS = 40;
 
   const DIFFICULTY_PRESETS = {
@@ -17,15 +17,15 @@
       beatGapRatio: 0.90,
       thresholdMult: 1.05,
       maxNPS: 2.2,
-      maxStep: 0.14,
-      arSec: 1.35,
-      circleRadius: 42,
+      paddleArcDeg: 64,
+      approachSec: 1.35,
+      maxAngleStepDeg: 42,
       perfectMs: 75,
       goodMs: 140,
-      allowSlider: false,
+      allowSlider: true,
+      allowClickAccent: false,
       allowDouble: false,
-      allowClimax: false,
-      spinRotations: 2
+      allowClimax: false
     },
     medium: {
       subdiv: 0.5,
@@ -33,15 +33,15 @@
       beatGapRatio: 0.45,
       thresholdMult: 1.15,
       maxNPS: 4.6,
-      maxStep: 0.23,
-      arSec: 1.05,
-      circleRadius: 36,
+      paddleArcDeg: 50,
+      approachSec: 1.05,
+      maxAngleStepDeg: 78,
       perfectMs: 55,
       goodMs: 110,
       allowSlider: true,
+      allowClickAccent: true,
       allowDouble: true,
-      allowClimax: true,
-      spinRotations: 3
+      allowClimax: true
     },
     hard: {
       subdiv: 0.25,
@@ -49,15 +49,15 @@
       beatGapRatio: 0.23,
       thresholdMult: 0.82,
       maxNPS: 8.2,
-      maxStep: 0.34,
-      arSec: 0.85,
-      circleRadius: 31,
+      paddleArcDeg: 40,
+      approachSec: 0.85,
+      maxAngleStepDeg: 122,
       perfectMs: 42,
       goodMs: 90,
       allowSlider: true,
+      allowClickAccent: true,
       allowDouble: true,
-      allowClimax: true,
-      spinRotations: 5
+      allowClimax: true
     }
   };
 
@@ -485,118 +485,107 @@
     }
 
     /**
-     * Laptop Mouse-Cursor Rhythm Chart Generator (Circles + Curved Sliders + Climax Spinners)
+     * Laptop 360° Orbital Vinyl Deflector Chart Generator
+     * Generates beat-synced Catch Orbs, Spiral Ribbons, Gold Accent Clicks & 360° Bass Waves.
      */
-    generateCursorChart(features, difficulty = 'medium') {
+    generateOrbitalChart(features, difficulty = 'medium') {
       const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
       const peaks = this._pickPeaks(features, difficulty);
       const { energy, fps } = features;
 
-      let curX = 0.5;
-      let curY = 0.5;
-      let flowAngle = 0.35;
-      let comboGroup = 0;
-      let comboNum = 1;
+      const sortedStrengths = peaks.map(p => p.strength).sort((a, b) => b - a);
+      const clickThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.18) - 1)] || 999;
+
+      const maxStepRad = (preset.maxAngleStepDeg * Math.PI) / 180;
+      const minStepRad = (16 * Math.PI) / 180;
+      let curAngle = -Math.PI * 0.5;
+      let spinDir = 1;
+      let prevBand = 'low';
       let lastEndTime = -1;
+      let lastClickTime = -10;
       const notes = [];
-
-      const stepPos = (dt, strength, isHigh) => {
-        const dtScale = clamp(dt / 0.35, 0.45, 1.35);
-        const dist = clamp(preset.maxStep * (0.55 + Math.min(0.45, strength * 0.12)) * dtScale, 0.07, preset.maxStep);
-        // Smooth organic arc turning; sharper curves on high-band accents
-        flowAngle += (isHigh ? 0.52 : -0.34) + Math.sin(notes.length * 0.7) * 0.25;
-        let nx = curX + Math.cos(flowAngle) * dist;
-        let ny = curY + Math.sin(flowAngle) * dist;
-
-        if (nx < 0.16 || nx > 0.84) {
-          flowAngle = Math.PI - flowAngle;
-          nx = clamp(nx, 0.16, 0.84);
-        }
-        if (ny < 0.20 || ny > 0.80) {
-          flowAngle = -flowAngle;
-          ny = clamp(ny, 0.20, 0.80);
-        }
-        curX = Math.round(nx * 1000) / 1000;
-        curY = Math.round(ny * 1000) / 1000;
-        return { x: curX, y: curY };
-      };
 
       for (let i = 0; i < peaks.length; i++) {
         const pk = peaks[i];
         if (pk.time < lastEndTime + 0.16) continue;
 
         const dt = i > 0 ? (pk.time - peaks[i - 1].time) : 0.4;
-        if (dt > 0.72 || comboNum > 6) {
-          comboGroup = (comboGroup + 1) % 4;
-          comboNum = 1;
+        const band = pk.lowBand * 1.05 >= pk.highBand ? 'low' : 'high';
+        if (dt > 0.72 || (band !== prevBand && i % 3 === 0)) {
+          spinDir *= -1;
         }
+        prevBand = band;
 
-        const pos = stepPos(dt, pk.strength, pk.highBand > pk.lowBand);
+        const stepRad = clamp((dt / 0.45) * maxStepRad * 0.65, minStepRad, maxStepRad);
+        curAngle = (curAngle + spinDir * stepRad + Math.PI * 4) % (Math.PI * 2);
+        const angleRounded = Math.round(curAngle * 1000) / 1000;
+
         const nextPk = peaks[i + 1];
         const gapToNext = nextPk ? (nextPk.time - pk.time) : 1.5;
 
-        // Curved Slider on sustained energy when gap permits
-        if (preset.allowSlider && gapToNext >= 0.62 && pk.energy > 0.038) {
+        // Spiral Ribbon on sustained energy
+        if (preset.allowSlider && gapToNext >= 0.60 && pk.energy > 0.036) {
           const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.38 * fps));
           if (energy[checkFrame] >= pk.energy * 0.74) {
-            const slideDur = clamp(gapToNext - 0.20, 0.45, 1.15);
-            const endTime = Math.round((pk.time + slideDur) * 1000) / 1000;
-            const endPos = stepPos(slideDur, pk.strength, true);
-            const midX = (pos.x + endPos.x) * 0.5;
-            const midY = (pos.y + endPos.y) * 0.5;
-            const perpAngle = Math.atan2(endPos.y - pos.y, endPos.x - pos.x) + Math.PI * 0.5;
-            const curveAmt = 0.08 * (notes.length % 2 === 0 ? 1 : -1);
-            const cx = clamp(Math.round((midX + Math.cos(perpAngle) * curveAmt) * 1000) / 1000, 0.14, 0.86);
-            const cy = clamp(Math.round((midY + Math.sin(perpAngle) * curveAmt) * 1000) / 1000, 0.18, 0.82);
-
+            const ribDur = clamp(gapToNext - 0.20, 0.45, 1.15);
+            const endTime = Math.round((pk.time + ribDur) * 1000) / 1000;
+            const sweepRad = clamp(ribDur * 1.35, 0.6, 1.8) * spinDir;
+            const endAngle = (curAngle + sweepRad + Math.PI * 4) % (Math.PI * 2);
+            curAngle = endAngle;
             lastEndTime = endTime;
+
             notes.push({
               id: notes.length + 1,
-              type: 'slider',
+              type: 'ribbon',
               time: pk.time,
               endTime,
-              x: pos.x,
-              y: pos.y,
-              cx,
-              cy,
-              ex: endPos.x,
-              ey: endPos.y,
-              comboGroup,
-              comboNum: comboNum++
+              angle: angleRounded,
+              endAngle: Math.round(endAngle * 1000) / 1000
             });
             continue;
           }
         }
 
+        // Accent Click Diamond on strong peaks in Medium / Hard
+        const minClickGap = difficulty === 'hard' ? 1.0 : 1.65;
+        if (preset.allowClickAccent && pk.strength >= clickThresh && pk.time - lastClickTime >= minClickGap) {
+          lastClickTime = pk.time;
+          notes.push({
+            id: notes.length + 1,
+            type: 'click',
+            time: pk.time,
+            angle: angleRounded
+          });
+          continue;
+        }
+
         notes.push({
           id: notes.length + 1,
-          type: 'circle',
+          type: 'catch',
           time: pk.time,
-          x: pos.x,
-          y: pos.y,
-          comboGroup,
-          comboNum: comboNum++
+          angle: angleRounded,
+          band
         });
       }
 
-      // Climax Spinners in Medium / Hard
+      // 1-2 Climax 360° Bass Waves in Medium / Hard
       if (preset.allowClimax && features.duration > 38) {
-        const maxSpins = difficulty === 'hard' ? 2 : 1;
-        const climaxes = this._findClimaxWindows(features, 30, maxSpins, 1.36);
+        const maxWaves = difficulty === 'hard' ? 2 : 1;
+        const climaxes = this._findClimaxWindows(features, 26, maxWaves, 1.38);
         for (const c of climaxes) {
+          // Snap wave to nearest beat grid
+          const stepSec = features.beatPeriod * 0.5;
+          const waveTime = Math.round((Math.round((c.startTime - features.beatOffset) / stepSec) * stepSec + features.beatOffset) * 1000) / 1000;
           for (let j = notes.length - 1; j >= 0; j--) {
-            if (notes[j].time >= c.startTime - 0.18 && notes[j].time <= c.endTime + 0.25) {
+            if (Math.abs(notes[j].time - waveTime) <= 0.26 ||
+                (notes[j].endTime && notes[j].time <= waveTime + 0.25 && notes[j].endTime >= waveTime - 0.25)) {
               notes.splice(j, 1);
             }
           }
           notes.push({
             id: notes.length + 1,
-            type: 'spinner',
-            time: c.startTime,
-            endTime: c.endTime,
-            x: 0.5,
-            y: 0.5,
-            rotationsRequired: preset.spinRotations
+            type: 'wave',
+            time: waveTime
           });
         }
       }
@@ -605,13 +594,13 @@
       notes.forEach((n, idx) => { n.id = idx + 1; });
 
       return {
-        mode: 'cursor',
+        mode: 'orbital',
         difficulty,
         bpm: features.bpm,
         beatOffset: features.beatOffset,
         duration: features.duration,
-        arSec: preset.arSec,
-        circleRadius: preset.circleRadius,
+        paddleArcDeg: preset.paddleArcDeg,
+        approachSec: preset.approachSec,
         perfectMs: preset.perfectMs,
         goodMs: preset.goodMs,
         notes

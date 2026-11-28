@@ -1,14 +1,14 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "desktop": {
-    "version": "1.1.0",
+    "version": "1.2.0",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "Rombak total v1.1.0: Beat-Grid Quantization & Easy/Medium/Hard akurat, Audio DSP AuraSound, Gameplay Cursor Mouse unik di Laptop, Desain terpisah Elegan Laptop & HP, serta Auto-Update bersih tanpa duplikasi."
+    "notes": "Gameplay Laptop Baru v1.2.0: 360° Orbital Vinyl Deflector (putar mouse menangkap orb irama, spiral ribbon, klik beat emas & gelombang 360° sinkron beat)."
   },
   "android": {
-    "versionCode": 2,
-    "versionName": "1.1.0",
+    "versionCode": 3,
+    "versionName": "1.2.0",
     "apkUrl": "https://project-aplikasi-rythm-music.vercel.app/download/AuraBeat.apk",
-    "notes": "Rombak total v1.1.0: Beat-Grid Quantization & Easy/Medium/Hard akurat, Audio DSP AuraSound, Gameplay Cursor Mouse unik di Laptop, Desain terpisah Elegan Laptop & HP, serta Auto-Update bersih tanpa duplikasi."
+    "notes": "Gameplay Laptop Baru v1.2.0: 360° Orbital Vinyl Deflector (putar mouse menangkap orb irama, spiral ribbon, klik beat emas & gelombang 360° sinkron beat)."
   }
 }
