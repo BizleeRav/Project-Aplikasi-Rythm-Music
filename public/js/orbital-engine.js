@@ -43,7 +43,9 @@
         hit: false,
         judged: false,
         tracking: false,
-        lastTickTime: -1
+        lastTickTime: -1,
+        expectedTicks: n.type === 'ribbon' ? Math.max(1, Math.floor((n.endTime - n.time) / 0.115)) : 0,
+        hitTicks: 0
       }));
 
       this.bpm = this.chart.bpm || 120;
@@ -51,6 +53,7 @@
       this.duration = this.chart.duration || 120;
       this.paddleArcRad = ((this.chart.paddleArcDeg || 50) * Math.PI) / 180;
       this.approachSec = (this.chart.approachSec || 1.05) / Math.max(0.75, Math.min(1.5, this.noteSpeed));
+      this.perfectPlusSec = (this.chart.perfectPlusMs || 40) / 1000;
       this.perfectSec = (this.chart.perfectMs || 55) / 1000;
       this.goodSec = (this.chart.goodMs || 110) / 1000;
       this.missSec = Math.max(0.145, this.goodSec + 0.035);
@@ -100,6 +103,7 @@
       this.finished = false;
       this.rafId = null;
       this._lastFrameMs = 0;
+      this._lastHudEmitMs = 0;
       this.dpr = Math.min(2, window.devicePixelRatio || 1);
       this.width = 1280;
       this.height = 720;
@@ -246,11 +250,15 @@
         this.timingErrorAlpha = 1;
         this.screenShake = 8;
 
+        const isPerfPlus = waveAbs <= this.perfectPlusSec;
         const isPerf = waveAbs <= this.perfectSec;
+        const timingTag = (waveHit.time - songTime) > 0 ? 'EARLY' : 'LATE';
         this.sound.playSfx(isPerf ? 'fever' : 'hitGood');
         this.shockwaves.push({ r: this.orbitR, maxR: this.spawnR, color: '#ffd166', alpha: 1 });
         this._spawnRingBurst('#ffd166', 28);
-        this._registerHit(isPerf ? 'PERFECT' : 'GOOD', isPerf ? 600 : 300, this.cx, this.cy - this.orbitR - 22, '#ffd166');
+        if (isPerfPlus) this._registerHit('PERFECT+', 640, this.cx, this.cy - this.orbitR - 22, '#ffd166', '');
+        else if (isPerf) this._registerHit('PERFECT', 600, this.cx, this.cy - this.orbitR - 22, '#05d594', '');
+        else this._registerHit('GOOD', 300, this.cx, this.cy - this.orbitR - 22, '#38bdf8', timingTag);
         return;
       }
 
@@ -280,13 +288,17 @@
       this.lastTimingErrorMs = Math.round((songTime - bestClick.time) * 1000);
       this.timingErrorAlpha = 1;
       this.screenShake = 4.5;
+      const clickTag = (bestClick.time - songTime) > 0 ? 'EARLY' : 'LATE';
 
-      if (bestAbs <= this.perfectSec) {
+      if (bestAbs <= this.perfectPlusSec) {
         this.sound.playSfx('hitPerfect');
-        this._registerHit('PERFECT', 450, hx, hy, '#ffd166');
+        this._registerHit('PERFECT+', 480, hx, hy, '#ffd166', '');
+      } else if (bestAbs <= this.perfectSec) {
+        this.sound.playSfx('hitPerfect');
+        this._registerHit('PERFECT', 450, hx, hy, '#05d594', '');
       } else if (bestAbs <= this.goodSec) {
         this.sound.playSfx('hitGood');
-        this._registerHit('GOOD', 220, hx, hy, '#f43f5e');
+        this._registerHit('GOOD', 220, hx, hy, '#f43f5e', clickTag);
       } else {
         this._registerMiss(hx, hy);
       }
@@ -329,10 +341,10 @@
       }
     }
 
-    _registerHit(label, basePts, x, y, color) {
+    _registerHit(label, basePts, x, y, color, subTag = '') {
       this.combo++;
       if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-      if (label === 'PERFECT') {
+      if (label === 'PERFECT' || label === 'PERFECT+') {
         this.perfect++;
         this._addOverdrive(4.5);
       } else {
@@ -345,10 +357,10 @@
       const comboMult = 1 + Math.min(1.0, Math.floor(this.combo / 14) * 0.1);
       this.score += Math.round(basePts * comboMult * overMult);
 
-      const c = color || (this.overdriveActive ? '#ffd166' : (label === 'PERFECT' ? '#05d594' : '#38bdf8'));
+      const c = color || (label === 'PERFECT+' || this.overdriveActive ? '#ffd166' : (label === 'PERFECT' ? '#05d594' : '#38bdf8'));
       this.shockwaves.push({ r: this.orbitR, maxR: this.orbitR + 42, color: c, alpha: 0.72 });
-      this._spawnParticles(x, y, c, label === 'PERFECT' ? 14 : 8);
-      this.popups.push({ text: label, color: c, x, y: y - 16, alpha: 1 });
+      this._spawnParticles(x, y, c, label.startsWith('PERFECT') ? 14 : 8);
+      this.popups.push({ text: label, sub: subTag, color: c, x, y: y - 16, alpha: 1 });
       this._checkMilestone();
       this._emitHud();
     }
@@ -403,6 +415,7 @@
     }
 
     _emitHud() {
+      this._lastHudEmitMs = performance.now();
       this.onHudUpdate({
         score: this.score,
         combo: this.combo,
@@ -426,7 +439,7 @@
       const dt = this._lastFrameMs ? Math.min(0.05, Math.max(0.001, (nowMs - this._lastFrameMs) / 1000)) : (1 / 60);
       this._lastFrameMs = nowMs;
 
-      // Overdrive timer
+      // Overdrive timer (throttled HUD emit to keep 120-144Hz butter-smooth)
       if (this.overdriveActive) {
         this.overdriveTimeLeft -= dt;
         this.overdrive = Math.max(0, (this.overdriveTimeLeft / 8.0) * 100);
@@ -434,7 +447,7 @@
           this.overdriveActive = false;
           this.overdrive = 0;
         }
-        this._emitHud();
+        if (nowMs - this._lastHudEmitMs > 110) this._emitHud();
       }
 
       // Quarter-beat radar pulse spawn
@@ -455,19 +468,24 @@
         if (n.judged) continue;
 
         if (n.type === 'catch') {
-          if (songTime >= n.time - 0.032 && songTime <= n.time + this.goodSec) {
+          // Exact 0ms catch window so hitsounds land dead-on the musical beat
+          if (songTime >= n.time - 0.004 && songTime <= n.time + this.goodSec) {
             const diff = angleDiff(this.paddleAngle, n.angle);
             if (diff <= this.paddleArcRad * 0.56) {
               n.judged = true;
               n.hit = true;
-              const isPerf = diff <= this.paddleArcRad * 0.36;
+              const errSec = songTime - n.time;
+              const isPerfPlus = diff <= this.paddleArcRad * 0.25 && Math.abs(errSec) <= this.perfectPlusSec;
+              const isPerf = diff <= this.paddleArcRad * 0.40 && Math.abs(errSec) <= this.perfectSec;
               const hx = this.cx + Math.cos(n.angle) * this.orbitR;
               const hy = this.cy + Math.sin(n.angle) * this.orbitR;
-              const col = this.overdriveActive ? '#ffd166' : (n.band === 'low' ? '#05d594' : '#38bdf8');
-              this.lastTimingErrorMs = Math.round((songTime - n.time) * 1000);
+              const col = isPerfPlus || this.overdriveActive ? '#ffd166' : (n.band === 'low' ? '#05d594' : '#38bdf8');
+              this.lastTimingErrorMs = Math.round(errSec * 1000);
               this.timingErrorAlpha = 0.9;
               this.sound.playSfx(isPerf ? 'hitPerfect' : 'hitGood', 0.72);
-              this._registerHit(isPerf ? 'PERFECT' : 'GOOD', isPerf ? 300 : 150, hx, hy, col);
+              if (isPerfPlus) this._registerHit('PERFECT+', 320, hx, hy, '#ffd166', '');
+              else if (isPerf) this._registerHit('PERFECT', 300, hx, hy, col, '');
+              else this._registerHit('GOOD', 150, hx, hy, '#38bdf8', errSec < 0 ? 'EARLY' : 'LATE');
               continue;
             }
           }
@@ -487,6 +505,7 @@
               n.hit = true;
               if (songTime - n.lastTickTime >= 0.115) {
                 n.lastTickTime = songTime;
+                n.hitTicks++;
                 this.combo++;
                 if (this.combo > this.maxCombo) this.maxCombo = this.combo;
                 this._addOverdrive(1.2);
@@ -503,9 +522,16 @@
             n.judged = true;
             const ex = this.cx + Math.cos(n.endAngle) * this.orbitR;
             const ey = this.cy + Math.sin(n.endAngle) * this.orbitR;
-            if (n.hit) {
+            const ratio = n.hitTicks / Math.max(1, n.expectedTicks);
+            if (ratio >= 0.85) {
               this.sound.playSfx('hitPerfect', 0.8);
-              this._registerHit('PERFECT', 250, ex, ey, '#05d594');
+              this._registerHit('PERFECT+', 280, ex, ey, '#ffd166', '');
+            } else if (ratio >= 0.70) {
+              this.sound.playSfx('hitPerfect', 0.8);
+              this._registerHit('PERFECT', 250, ex, ey, '#05d594', '');
+            } else if (ratio >= 0.35) {
+              this.sound.playSfx('hitGood', 0.75);
+              this._registerHit('GOOD', 140, ex, ey, '#38bdf8', '');
             } else {
               this._registerMiss(ex, ey);
             }
@@ -953,6 +979,14 @@
       const endA = this.paddleAngle + halfArc;
 
       ctx.save();
+      // Subtle radial laser aim-line from vinyl center through deflector arc
+      ctx.beginPath();
+      ctx.moveTo(this.cx + Math.cos(this.paddleAngle) * (this.vinylR + 4), this.cy + Math.sin(this.paddleAngle) * (this.vinylR + 4));
+      ctx.lineTo(this.cx + Math.cos(this.paddleAngle) * (this.orbitR - 6), this.cy + Math.sin(this.paddleAngle) * (this.orbitR - 6));
+      ctx.strokeStyle = this.overdriveActive ? 'rgba(255, 209, 102, 0.22)' : 'rgba(56, 189, 248, 0.16)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
       ctx.beginPath();
       ctx.moveTo(this.cx + Math.cos(this.paddleAngle) * (this.orbitR + 8), this.cy + Math.sin(this.paddleAngle) * (this.orbitR + 8));
       ctx.lineTo(this.mouseX, this.mouseY);
@@ -1039,6 +1073,11 @@
         ctx.textAlign = 'center';
         ctx.fillStyle = pop.color;
         ctx.fillText(pop.text, pop.x, pop.y);
+        if (pop.sub) {
+          ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+          ctx.fillStyle = '#e2e8f0';
+          ctx.fillText(pop.sub, pop.x, pop.y + 12);
+        }
         ctx.globalAlpha = 1;
       }
 

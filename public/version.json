@@ -1,14 +1,14 @@
 {
-  "version": "1.4.1",
+  "version": "1.5.0",
   "desktop": {
-    "version": "1.4.1",
+    "version": "1.5.0",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "AuraBeat v1.4.1: Bundle UI, grid lagu 2-kolom, maskot Aura-Chan & mode Dash/Rotaeno/Dreams langsung di dalam APK (buka instan & anti-nyangkut Vercel)."
+    "notes": "AuraBeat v1.5.0: Perombakan pro gameplay Laptop & 3 Mode HP — Hololive Dreams 6-Lane presisi + Omnidirectional Flick, Rotaeno Dual-Thumb + Rotate/Catch asli, Dash Sawblade + Knockback, Orbital 0ms + Ribbon scoring & PERFECT+/EARLY-LATE."
   },
   "android": {
-    "versionCode": 9,
-    "versionName": "1.4.1",
+    "versionCode": 10,
+    "versionName": "1.5.0",
     "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
-    "notes": "AuraBeat v1.4.1: Bundle UI, grid lagu 2-kolom, maskot Aura-Chan & mode Dash/Rotaeno/Dreams langsung di dalam APK (buka instan & anti-nyangkut Vercel)."
+    "notes": "AuraBeat v1.5.0: Perombakan pro gameplay Laptop & 3 Mode HP — Hololive Dreams 6-Lane presisi + Omnidirectional Flick, Rotaeno Dual-Thumb + Rotate/Catch asli, Dash Sawblade + Knockback, Orbital 0ms + Ribbon scoring & PERFECT+/EARLY-LATE."
   }
 }

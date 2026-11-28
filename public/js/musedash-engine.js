@@ -1,8 +1,8 @@
 /**
- * AuraBeat Cyber Dash Engine (Dedicated Mobile Landscape Gameplay)
- * Controls:
- *  - Multi-Touch: Left half = Lane 0 (Air/Top), Right half = Lane 1 (Ground/Bottom) (swappable)
- *  - Keyboard fallback: D/F/ArrowUp = Air, J/K/ArrowDown = Ground
+ * AuraBeat Cyber Dash Engine (Pro Muse Dash Feel)
+ * - 4-Tier Timing (PERFECT+ / PERFECT / GOOD + EARLY-LATE / MISS)
+ * - Juicy Knockback Spin-Out Enemies + Cyber Sawblade Dodge Obstacles
+ * - Hold 100ms Grace Window + Opposite-Lane Hold-while-Tap + Adaptive Scroll Speed
  */
 (function (global) {
   'use strict';
@@ -25,15 +25,19 @@
         hit: false,
         judged: false,
         holding: false,
+        releaseGrace: 0,
         completed: false,
         hits: 0
       }));
 
+      this.difficulty = this.chart.difficulty || 'medium';
+      this.scrollMult = this.difficulty === 'hard' ? 0.80 : (this.difficulty === 'medium' ? 0.68 : 0.56);
       this.bpm = this.chart.bpm || 120;
       this.duration = this.chart.duration || 120;
-      this.perfectSec = (this.chart.perfectMs || 55) / 1000;
-      this.goodSec = (this.chart.goodMs || 110) / 1000;
-      this.missSec = Math.max(0.15, this.goodSec + 0.04);
+      this.perfectPlusSec = (this.chart.perfectPlusMs || 40) / 1000;
+      this.perfectSec = (this.chart.perfectMs || 70) / 1000;
+      this.goodSec = (this.chart.goodMs || 115) / 1000;
+      this.missSec = Math.max(0.15, this.goodSec + 0.035);
 
       this.score = 0;
       this.combo = 0;
@@ -64,6 +68,7 @@
       this.keysDown = new Set();
 
       this.particles = [];
+      this.knockbacks = [];
       this.popups = [];
       this.milestones = [];
       this.afterimages = [];
@@ -299,7 +304,7 @@
             this.perfect++;
             this.score += this.feverActive ? 1200 : 600;
             this._spawnParticles(this.hitX + 24, (this.airY + this.groundY) * 0.5, '#f43f5e', 14);
-            this.popups.push({ text: 'BOSS KO!', color: '#ffd166', x: this.hitX + 40, y: this.airY - 26, alpha: 1 });
+            this.popups.push({ text: 'BOSS KO!', sub: '', color: '#ffd166', x: this.hitX + 40, y: this.airY - 26, alpha: 1.2 });
           }
           this._emitHud();
           return;
@@ -309,7 +314,7 @@
       let best = null;
       let bestAbs = this.missSec;
       for (const n of this.notes) {
-        if (n.judged || n.type === 'mash' || n.holding) continue;
+        if (n.judged || n.type === 'mash' || n.type === 'saw' || n.holding) continue;
         if (n.lane !== lane) continue;
         const delta = n.time - songTime;
         if (delta < -this.missSec) continue;
@@ -328,28 +333,52 @@
         global.AuraBeatAndroid.vibrate(12);
       }
 
+      const delta = best.time - songTime;
+      const timingTag = delta > 0 ? 'EARLY' : 'LATE';
+
       if (best.type === 'hold') {
         best.holding = true;
         best.hit = true;
-        this._registerHit(bestAbs <= this.perfectSec ? 'PERFECT' : 'GOOD', bestAbs <= this.perfectSec ? 300 : 150, hitY);
+        best.releaseGrace = 0;
+        if (bestAbs <= this.perfectPlusSec) this._registerHit('PERFECT+', 320, hitY, '');
+        else if (bestAbs <= this.perfectSec) this._registerHit('PERFECT', 300, hitY, '');
+        else this._registerHit('GOOD', 160, hitY, timingTag);
         return;
       }
 
       best.hit = true;
       best.judged = true;
-      if (bestAbs <= this.perfectSec) {
-        this._registerHit('PERFECT', 300, hitY);
+      this._spawnKnockback(best.lane, hitY);
+
+      if (bestAbs <= this.perfectPlusSec) {
+        this._registerHit('PERFECT+', 320, hitY, '');
+      } else if (bestAbs <= this.perfectSec) {
+        this._registerHit('PERFECT', 300, hitY, '');
       } else if (bestAbs <= this.goodSec) {
-        this._registerHit('GOOD', 160, hitY);
+        this._registerHit('GOOD', 160, hitY, timingTag);
       } else {
-        this._registerMiss(hitY);
+        this._registerMiss(hitY, 'MISS');
       }
     }
 
-    _registerHit(label, basePts, y) {
+    _spawnKnockback(lane, y) {
+      if (this.knockbacks.length >= 16) this.knockbacks.shift();
+      this.knockbacks.push({
+        x: this.hitX + 12,
+        y,
+        vx: 440 + Math.random() * 180,
+        vy: lane === 0 ? (-320 - Math.random() * 140) : (-220 - Math.random() * 120),
+        rot: 0,
+        vRot: 12 + Math.random() * 8,
+        color: lane === 0 ? '#38bdf8' : '#f43f5e',
+        alpha: 1
+      });
+    }
+
+    _registerHit(label, basePts, y, subTag = '') {
       this.combo++;
       if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-      if (label === 'PERFECT') this.perfect++;
+      if (label === 'PERFECT' || label === 'PERFECT+') this.perfect++;
       else this.good++;
 
       this.runnerMood = 'happy';
@@ -361,19 +390,19 @@
       this.score += Math.round(basePts * comboMult * feverMult);
 
       if (!this.feverActive) {
-        this.fever = Math.min(100, this.fever + (label === 'PERFECT' ? 4.4 : 2.3));
+        this.fever = Math.min(100, this.fever + (label.startsWith('PERFECT') ? 4.4 : 2.3));
         if (this.fever >= 100) {
           this.feverActive = true;
           this.feverTimeLeft = 7.0;
           this.hp = Math.min(this.maxHp, this.hp + 15);
           this.sound.playSfx('fever');
-          this.popups.push({ text: 'FEVER x2!', color: '#05d594', x: this.width * 0.5, y: this.height * 0.25, alpha: 1.3 });
+          this.popups.push({ text: 'FEVER x2!', sub: '', color: '#ffd166', x: this.width * 0.5, y: this.height * 0.25, alpha: 1.3 });
         }
       }
 
-      const color = label === 'PERFECT' ? '#05d594' : '#38bdf8';
-      this._spawnParticles(this.hitX, y, color, label === 'PERFECT' ? 11 : 6);
-      this.popups.push({ text: label, color, x: this.hitX + 20, y: y - 40, alpha: 1 });
+      const color = label === 'PERFECT+' ? '#ffd166' : (label === 'PERFECT' ? '#05d594' : '#38bdf8');
+      this._spawnParticles(this.hitX, y, color, label.startsWith('PERFECT') ? 11 : 6);
+      this.popups.push({ text: label, sub: subTag, color, x: this.hitX + 24, y: y - 40, alpha: 1 });
       if (this.combo > 0 && this.combo !== this.lastMilestone &&
           (this.combo === 25 || this.combo === 50 || this.combo % 50 === 0)) {
         this.lastMilestone = this.combo;
@@ -388,15 +417,15 @@
       this._emitHud();
     }
 
-    _registerMiss(y) {
+    _registerMiss(y, label = 'MISS', hpLoss = 18) {
       this.combo = 0;
       this.lastMilestone = 0;
       this.miss++;
-      this.hp = Math.max(0, this.hp - 18);
+      this.hp = Math.max(0, this.hp - hpLoss);
       this.runnerMood = 'miss';
       this.moodTimer = 0.38;
-      this.screenShake = 6;
-      this.popups.push({ text: 'MISS', color: '#f43f5e', x: this.hitX + 20, y: y - 40, alpha: 1 });
+      this.screenShake = hpLoss > 18 ? 9 : 6;
+      this.popups.push({ text: label, sub: '', color: '#f43f5e', x: this.hitX + 22, y: y - 40, alpha: 1 });
       this._emitHud();
 
       if (this.hp <= 0 && !this.noFail && !this.finished) {
@@ -492,41 +521,63 @@
       for (const n of this.notes) {
         if (n.judged) continue;
 
+        if (n.type === 'saw') {
+          const sawY = n.lane === 0 ? this.airY : this.groundY;
+          if (Math.abs(songTime - n.time) <= 0.052 && this.runnerLane === n.lane) {
+            n.judged = true;
+            this.sound.playSfx('uiClick', 0.9);
+            this._spawnParticles(this.hitX - 10, sawY, '#f97316', 14);
+            this._registerMiss(sawY, 'TERKENA GERGAJI!', 22);
+          } else if (songTime > n.time + 0.056) {
+            n.judged = true;
+            n.hit = true;
+            this._registerHit('PERFECT', 180, this.runnerLane === 0 ? this.airY : this.groundY, 'DODGE!');
+          }
+          continue;
+        }
+
         if (n.type === 'mash') {
           if (songTime > n.endTime + 0.08) {
             n.judged = true;
-            if (n.hits < 3) this._registerMiss((this.airY + this.groundY) * 0.5);
+            if (n.hits < 3) this._registerMiss((this.airY + this.groundY) * 0.5, 'MISS');
           }
           continue;
         }
 
         if (n.type === 'hold') {
           if (n.holding) {
+            const hy = n.lane === 0 ? this.airY : this.groundY;
             if (songTime >= n.endTime) {
               n.holding = false;
               n.completed = true;
               n.judged = true;
-              this.score += this.feverActive ? 400 : 200;
-              this._spawnParticles(this.hitX, n.lane === 0 ? this.airY : this.groundY, '#05d594', 10);
-              this._emitHud();
+              this.sound.playSfx('hitPerfect', 0.72);
+              this._registerHit('PERFECT', 240, hy, '');
             } else if (this.activeHoldCount[n.lane] <= 0) {
-              n.holding = false;
-              n.judged = true;
-            } else if (nowMs - this._lastHudEmitMs > 95) {
-              this.score += this.feverActive ? 35 : 18;
-              this._spawnParticles(this.hitX, n.lane === 0 ? this.airY : this.groundY, '#38bdf8', 2);
-              this._emitHud();
+              n.releaseGrace += dt;
+              if (n.releaseGrace > 0.10) {
+                n.holding = false;
+                n.judged = true;
+                this._registerMiss(hy, 'LEPAS');
+              }
+            } else {
+              n.releaseGrace = 0;
+              if (nowMs - this._lastHudEmitMs > 95) {
+                this.score += this.feverActive ? 35 : 18;
+                this._spawnParticles(this.hitX, hy, '#38bdf8', 2);
+                this._emitHud();
+              }
             }
           } else if (songTime - n.time > this.missSec) {
             n.judged = true;
-            this._registerMiss(n.lane === 0 ? this.airY : this.groundY);
+            this._registerMiss(n.lane === 0 ? this.airY : this.groundY, 'MISS');
           }
           continue;
         }
 
         if (songTime - n.time > this.missSec) {
           n.judged = true;
-          this._registerMiss(n.lane === 0 ? this.airY : this.groundY);
+          this._registerMiss(n.lane === 0 ? this.airY : this.groundY, 'MISS');
         }
       }
 
@@ -605,7 +656,6 @@
       ctx.fillStyle = this.feverActive ? this._gradFever : this._gradNormal;
       ctx.fillRect(0, 0, w, h);
 
-      // Sweeping concert stage spotlights behind runner
       const spotSwing = Math.sin(songTime * (this.bpm / 60) * 1.4) * 0.22;
       for (let i = 0; i < 2; i++) {
         const sx = w * (0.28 + i * 0.44);
@@ -634,7 +684,6 @@
         ctx.fill();
       }
 
-      // Parallax cyber skyline
       const scroll = (Math.max(0, songTime) * 80 * this.noteSpeed) % 160;
       ctx.fillStyle = this.feverActive ? 'rgba(5, 213, 148, 0.14)' : 'rgba(56, 189, 248, 0.08)';
       for (let x = -scroll; x < w + 160; x += 80) {
@@ -642,7 +691,6 @@
         ctx.fillRect(x, this.groundY + 32 - bh, 54, bh);
       }
 
-      // Fever speed lines
       if (this.feverActive) {
         ctx.strokeStyle = 'rgba(255, 209, 102, 0.22)';
         ctx.lineWidth = 2;
@@ -697,7 +745,7 @@
     }
 
     _renderNotes(ctx, w, h, songTime) {
-      const pxPerSec = (w - this.hitX) * 0.62 * this.noteSpeed;
+      const pxPerSec = (w - this.hitX) * this.scrollMult * this.noteSpeed;
 
       for (let i = 0; i < this.notes.length - 1; i++) {
         const a = this.notes[i];
@@ -730,7 +778,6 @@
           ctx.translate(bossX, bossY);
           ctx.scale(pulse, pulse);
 
-          // Mecha-DJ Core Boss
           ctx.fillStyle = 'rgba(244, 63, 94, 0.25)';
           ctx.beginPath();
           ctx.arc(0, 0, 52, 0, Math.PI * 2);
@@ -744,7 +791,6 @@
           ctx.strokeStyle = '#ffd166';
           ctx.stroke();
 
-          // Radial shield HP progress
           const ratio = Math.max(0, 1 - (n.hits / n.hitsRequired));
           ctx.strokeStyle = '#05d594';
           ctx.lineWidth = 5;
@@ -762,6 +808,44 @@
 
         const y = n.lane === 0 ? this.airY : this.groundY;
         const color = n.lane === 0 ? '#38bdf8' : '#f43f5e';
+
+        if (n.type === 'saw') {
+          if (x < this.hitX - 80) continue;
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.rotate(-songTime * 14);
+          // Sawblade teeth
+          ctx.fillStyle = '#f97316';
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          const teeth = 10;
+          for (let k = 0; k < teeth * 2; k++) {
+            const ang = (Math.PI * k) / teeth;
+            const r = k % 2 === 0 ? 25 : 17;
+            const px = Math.cos(ang) * r;
+            const py = Math.sin(ang) * r;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = '#0f172a';
+          ctx.beginPath();
+          ctx.arc(0, 0, 9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+
+          ctx.save();
+          ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#fb923c';
+          ctx.fillText('HINDARI!', x, y - 30);
+          ctx.restore();
+          continue;
+        }
 
         if (n.type === 'hold') {
           const startX = n.holding ? this.hitX : x;
@@ -793,7 +877,6 @@
         ctx.save();
         ctx.translate(x, y);
         if (n.lane === 0) {
-          // Winged Cyber Drone (Air Lane)
           const wingFlap = Math.sin(songTime * 22 + n.id) * 6;
           ctx.fillStyle = 'rgba(56, 189, 248, 0.38)';
           ctx.beginPath();
@@ -822,7 +905,6 @@
           ctx.fillStyle = '#06090e';
           ctx.fillRect(-7, -3, 14, 5);
         } else {
-          // Bouncy Electro-Slime (Ground Lane)
           const bounce = 1 + Math.sin(songTime * 15 + n.id) * 0.08;
           ctx.scale(bounce, 2 - bounce);
           ctx.fillStyle = n.type === 'double' ? '#05d594' : '#f43f5e';
@@ -905,6 +987,31 @@
     }
 
     _renderEffects(ctx, dt) {
+      for (let i = this.knockbacks.length - 1; i >= 0; i--) {
+        const k = this.knockbacks[i];
+        k.x += k.vx * dt;
+        k.y += k.vy * dt;
+        k.vy += 880 * dt;
+        k.rot += k.vRot * dt;
+        k.alpha -= dt * 1.9;
+        if (k.alpha <= 0 || k.x > this.width + 60) {
+          this.knockbacks.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.globalAlpha = k.alpha;
+        ctx.translate(k.x, k.y);
+        ctx.rotate(k.rot);
+        ctx.fillStyle = k.color;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(-12, -12, 24, 24, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
       for (let i = this.particles.length - 1; i >= 0; i--) {
         const p = this.particles[i];
         p.x += p.vx * dt;
@@ -932,9 +1039,14 @@
         }
         ctx.save();
         ctx.globalAlpha = Math.min(1, pop.alpha);
-        ctx.font = '800 18px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '800 17px "Plus Jakarta Sans", sans-serif';
         ctx.fillStyle = pop.color;
         ctx.fillText(pop.text, pop.x, pop.y);
+        if (pop.sub) {
+          ctx.font = '800 10.5px "Plus Jakarta Sans", sans-serif';
+          ctx.fillStyle = pop.sub === 'DODGE!' ? '#05d594' : '#e2e8f0';
+          ctx.fillText(pop.sub, pop.x, pop.y + 13);
+        }
         ctx.restore();
       }
 

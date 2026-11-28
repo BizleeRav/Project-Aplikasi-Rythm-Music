@@ -1,14 +1,15 @@
 /**
- * AuraBeat Hololive Dreams Engine (Dedicated Mobile 3D Concert Stage 4-Lane)
- * Controls:
- *  - 4 Multi-Touch columns across the screen (Lanes 0..3) + upward swipe for FLICK notes
- *  - Keyboard fallback: KeyD / KeyF / KeyJ / KeyK (with Escape pause)
+ * AuraBeat Hololive Dreams Engine (Authentic 6-Lane 3D Concert Stage)
+ * - 6 Visual-Aligned Lanes (Lanes 0..2 Left Hand | Lanes 3..5 Right Hand)
+ * - True Arm-on-Touch -> Trigger-on-Omnidirectional-Swipe for Flick Notes
+ * - Curved 3D Slide / Hold Ribbons with 100ms Grace Window & Hand-Following
+ * - Keyboard fallback: S / D / F / J / K / L (Escape pause)
  */
 (function (global) {
   'use strict';
 
-  const LANE_COLORS = ['#38bdf8', '#ff4d94', '#05d594', '#a855f7'];
-  const KEY_TO_LANE = { KeyD: 0, KeyF: 1, KeyJ: 2, KeyK: 3 };
+  const LANE_COLORS = ['#38bdf8', '#ff4d94', '#05d594', '#ffd166', '#a855f7', '#22d3ee'];
+  const KEY_TO_LANE = { KeyS: 0, KeyD: 1, KeyF: 2, KeyJ: 3, KeyK: 4, KeyL: 5 };
 
   class DreamsEngine {
     constructor(opts) {
@@ -22,19 +23,23 @@
       this.onFinish = opts.onFinish || (() => {});
       this.onPause = opts.onPause || (() => {});
 
+      this.laneCount = this.chart.laneCount || 6;
       this.notes = (this.chart.notes || []).map(n => ({
         ...n,
+        endLane: n.endLane !== undefined ? n.endLane : n.lane,
         hit: false,
         judged: false,
-        holding: false
+        holding: false,
+        releaseGrace: 0
       }));
 
       this.bpm = this.chart.bpm || 120;
       this.duration = this.chart.duration || 120;
       this.approachSec = (this.chart.approachSec || 1.05) / Math.max(0.75, Math.min(1.5, this.noteSpeed));
-      this.perfectSec = (this.chart.perfectMs || 55) / 1000;
-      this.goodSec = (this.chart.goodMs || 110) / 1000;
-      this.missSec = Math.max(0.155, this.goodSec + 0.045);
+      this.perfectPlusSec = (this.chart.perfectPlusMs || 40) / 1000;
+      this.perfectSec = (this.chart.perfectMs || 75) / 1000;
+      this.goodSec = (this.chart.goodMs || 115) / 1000;
+      this.missSec = Math.max(0.155, this.goodSec + 0.04);
 
       this.score = 0;
       this.combo = 0;
@@ -50,8 +55,8 @@
       this.feverTimeLeft = 0;
       this.lastMilestone = 0;
 
-      this.laneFlash = [0, 0, 0, 0];
-      this.laneDown = [0, 0, 0, 0];
+      this.laneFlash = new Array(this.laneCount).fill(0);
+      this.laneDown = new Array(this.laneCount).fill(0);
       this.activeTouches = new Map();
       this.keysDown = new Set();
 
@@ -120,7 +125,7 @@
       this.paused = true;
       this._lastFrameMs = 0;
       this.activeTouches.clear();
-      this.laneDown = [0, 0, 0, 0];
+      this.laneDown.fill(0);
       this.sound.pauseSong();
     }
 
@@ -168,10 +173,53 @@
       this._feverGrad = gFev;
     }
 
+    _getHighwayBounds() {
+      const topY = this.height * 0.28;
+      const hitY = this.height * 0.85;
+      const topW = Math.min(this.width * 0.28, 280);
+      const botW = Math.min(this.width * 0.80, this.height * 1.72);
+      const cx = this.width * 0.5;
+      return { topY, hitY, topW, botW, cx };
+    }
+
+    /**
+     * Exact 1:1 visual highway lane mapping (eliminates outer-lane phantom misses)
+     */
     _laneForX(clientX) {
       const rect = this.canvas.getBoundingClientRect();
-      const nx = Math.max(0, Math.min(0.999, (clientX - rect.left) / Math.max(1, rect.width)));
-      return Math.floor(nx * 4);
+      const lx = clientX - rect.left;
+      const { botW, cx } = this._getHighwayBounds();
+      const hwLeft = cx - botW * 0.5;
+      const norm = Math.max(0, Math.min(0.9999, (lx - hwLeft) / botW));
+      return Math.floor(norm * this.laneCount);
+    }
+
+    _laneCoords(lane, p) {
+      const { topY, hitY, topW, botW, cx } = this._getHighwayBounds();
+      const totalW = topW + (botW - topW) * p;
+      const y = topY + (hitY - topY) * p;
+      const laneW = totalW / this.laneCount;
+      const x = cx - totalW * 0.5 + (lane + 0.5) * laneW;
+      return { x, y, laneW };
+    }
+
+    _findLaneCandidate(lane) {
+      const songTime = this.sound.getSongTime();
+      let best = null;
+      let bestAbs = this.missSec;
+      for (const n of this.notes) {
+        if (n.judged || n.holding) continue;
+        if (n.lane !== lane) continue;
+        const delta = n.time - songTime;
+        if (delta < -this.missSec) continue;
+        if (delta > this.missSec) break;
+        const absD = Math.abs(delta);
+        if (absD < bestAbs) {
+          bestAbs = absD;
+          best = n;
+        }
+      }
+      return best;
     }
 
     _handleTouchStart(e) {
@@ -179,9 +227,23 @@
       if (!this.running || this.paused || this.finished) return;
       for (const t of e.changedTouches) {
         const lane = this._laneForX(t.clientX);
-        this.activeTouches.set(t.identifier, { lane, startY: t.clientY, flicked: false });
         this.laneDown[lane]++;
-        this.triggerLane(lane, false);
+        this.laneFlash[lane] = 1;
+
+        const best = this._findLaneCandidate(lane);
+        const st = {
+          lane,
+          startX: t.clientX,
+          startY: t.clientY,
+          armedFlick: (best && best.type === 'flick') ? best : null
+        };
+        this.activeTouches.set(t.identifier, st);
+
+        if (best && best.type !== 'flick') {
+          this._scoreNote(best, false);
+        } else if (!best) {
+          this.sound.playSfx('tick', 0.35);
+        }
       }
     }
 
@@ -190,10 +252,23 @@
       if (!this.running || this.paused || this.finished) return;
       for (const t of e.changedTouches) {
         const st = this.activeTouches.get(t.identifier);
-        if (!st || st.flicked) continue;
-        if (t.clientY - st.startY < -18) {
-          st.flicked = true;
-          this.triggerLane(st.lane, true);
+        if (!st) continue;
+
+        // Follow curved hold ribbons smoothly if thumb slides into adjacent lane
+        const newLane = this._laneForX(t.clientX);
+        if (newLane !== st.lane) {
+          this.laneDown[st.lane] = Math.max(0, this.laneDown[st.lane] - 1);
+          st.lane = newLane;
+          this.laneDown[st.lane]++;
+        }
+
+        // Omnidirectional flick detection (>= 14px in ANY direction!)
+        if (st.armedFlick && !st.armedFlick.judged) {
+          const dist = Math.hypot(t.clientX - st.startX, t.clientY - st.startY);
+          if (dist >= 14) {
+            this._scoreNote(st.armedFlick, true);
+            st.armedFlick = null;
+          }
         }
       }
     }
@@ -203,6 +278,9 @@
       for (const t of e.changedTouches) {
         const st = this.activeTouches.get(t.identifier);
         if (st) {
+          if (st.armedFlick && !st.armedFlick.judged) {
+            this._scoreNote(st.armedFlick, false);
+          }
           this.activeTouches.delete(t.identifier);
           this.laneDown[st.lane] = Math.max(0, this.laneDown[st.lane] - 1);
         }
@@ -214,7 +292,10 @@
       const lane = this._laneForX(e.clientX);
       this._mouseLane = lane;
       this.laneDown[lane]++;
-      this.triggerLane(lane, false);
+      this.laneFlash[lane] = 1;
+      const best = this._findLaneCandidate(lane);
+      if (best) this._scoreNote(best, best.type === 'flick');
+      else this.sound.playSfx('tick', 0.35);
     }
 
     _handleMouseUp() {
@@ -233,10 +314,13 @@
       }
       if (!this.running || this.paused || this.finished) return;
       const lane = KEY_TO_LANE[e.code];
-      if (lane !== undefined) {
+      if (lane !== undefined && lane < this.laneCount) {
         this.keysDown.add(e.code);
         this.laneDown[lane]++;
-        this.triggerLane(lane, false);
+        this.laneFlash[lane] = 1;
+        const best = this._findLaneCandidate(lane);
+        if (best) this._scoreNote(best, best.type === 'flick');
+        else this.sound.playSfx('tick', 0.35);
       }
     }
 
@@ -248,44 +332,13 @@
       }
     }
 
-    _laneCoords(lane, p) {
-      const topY = this.height * 0.28;
-      const hitY = this.height * 0.85;
-      const topW = Math.min(this.width * 0.24, 240);
-      const botW = Math.min(this.width * 0.72, this.height * 1.48);
-      const cx = this.width * 0.5;
-      const totalW = topW + (botW - topW) * p;
-      const y = topY + (hitY - topY) * p;
-      const laneW = totalW / 4;
-      const x = cx - totalW * 0.5 + (lane + 0.5) * laneW;
-      return { x, y, laneW };
-    }
-
-    triggerLane(lane, isFlick) {
+    _scoreNote(best, didFlick) {
       const songTime = this.sound.getSongTime();
-      this.laneFlash[lane] = 1;
+      const delta = best.time - songTime;
+      const absD = Math.abs(delta);
+      const timingTag = delta > 0 ? 'EARLY' : 'LATE';
+      const pt = this._laneCoords(best.lane, 1);
 
-      let best = null;
-      let bestAbs = this.missSec;
-      for (const n of this.notes) {
-        if (n.judged || n.holding) continue;
-        if (n.lane !== lane) continue;
-        const delta = n.time - songTime;
-        if (delta < -this.missSec) continue;
-        if (delta > this.missSec) break;
-        const absD = Math.abs(delta);
-        if (absD < bestAbs) {
-          bestAbs = absD;
-          best = n;
-        }
-      }
-
-      if (!best) {
-        if (!isFlick) this.sound.playSfx('tick', 0.35);
-        return;
-      }
-
-      const pt = this._laneCoords(lane, 1);
       if (global.AuraBeatAndroid && typeof global.AuraBeatAndroid.vibrate === 'function') {
         global.AuraBeatAndroid.vibrate(11);
       }
@@ -293,8 +346,11 @@
       if (best.type === 'hold') {
         best.holding = true;
         best.hit = true;
+        best.releaseGrace = 0;
         this.sound.playSfx('hitPerfect', 0.72);
-        this._registerHit(bestAbs <= this.perfectSec ? 'PERFECT' : 'GOOD', bestAbs <= this.perfectSec ? 300 : 160, pt.x, pt.y);
+        if (absD <= this.perfectPlusSec) this._registerHit('PERFECT+', 320, pt.x, pt.y, '');
+        else if (absD <= this.perfectSec) this._registerHit('PERFECT', 300, pt.x, pt.y, '');
+        else this._registerHit('GOOD', 160, pt.x, pt.y, timingTag);
         return;
       }
 
@@ -303,25 +359,24 @@
 
       if (best.type === 'flick') {
         this.sound.playSfx('spinTick', 0.85);
-        const label = (isFlick || bestAbs <= this.perfectSec) ? 'PERFECT' : 'GOOD';
-        this._registerHit(label, label === 'PERFECT' ? 340 : 180, pt.x, pt.y);
+        if (didFlick && absD <= this.perfectPlusSec) this._registerHit('PERFECT+', 350, pt.x, pt.y, '');
+        else if (didFlick || absD <= this.perfectSec) this._registerHit('PERFECT', 320, pt.x, pt.y, '');
+        else this._registerHit('GOOD', 180, pt.x, pt.y, timingTag);
         return;
       }
 
-      this.sound.playSfx(bestAbs <= this.perfectSec ? 'hitPerfect' : 'hitGood', 0.78);
-      if (bestAbs <= this.perfectSec) {
-        this._registerHit('PERFECT', best.type === 'chord' ? 340 : 300, pt.x, pt.y);
-      } else if (bestAbs <= this.goodSec) {
-        this._registerHit('GOOD', 160, pt.x, pt.y);
-      } else {
-        this._registerMiss(pt.x, pt.y);
-      }
+      this.sound.playSfx(absD <= this.perfectSec ? 'hitPerfect' : 'hitGood', 0.78);
+      const pts = best.type === 'chord' ? 340 : 300;
+      if (absD <= this.perfectPlusSec) this._registerHit('PERFECT+', Math.round(pts * 1.05), pt.x, pt.y, '');
+      else if (absD <= this.perfectSec) this._registerHit('PERFECT', pts, pt.x, pt.y, '');
+      else if (absD <= this.goodSec) this._registerHit('GOOD', 160, pt.x, pt.y, timingTag);
+      else this._registerMiss(pt.x, pt.y);
     }
 
-    _registerHit(label, basePts, x, y) {
+    _registerHit(label, basePts, x, y, subTag = '') {
       this.combo++;
       if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-      if (label === 'PERFECT') this.perfect++;
+      if (label === 'PERFECT' || label === 'PERFECT+') this.perfect++;
       else this.good++;
 
       this.runnerMood = 'happy';
@@ -332,19 +387,19 @@
       this.score += Math.round(basePts * comboMult * feverMult);
 
       if (!this.feverActive) {
-        this.fever = Math.min(100, this.fever + (label === 'PERFECT' ? 4.3 : 2.3));
+        this.fever = Math.min(100, this.fever + (label.startsWith('PERFECT') ? 4.3 : 2.3));
         if (this.fever >= 100) {
           this.feverActive = true;
           this.feverTimeLeft = 8.0;
           this.hp = Math.min(this.maxHp, this.hp + 15);
           this.sound.playSfx('fever');
-          this.popups.push({ text: 'ENCORE FEVER x2!', color: '#ffd166', x: this.width * 0.5, y: this.height * 0.44, alpha: 1.4 });
+          this.popups.push({ text: 'ENCORE FEVER x2!', sub: '', color: '#ffd166', x: this.width * 0.5, y: this.height * 0.44, alpha: 1.4 });
         }
       }
 
-      const color = label === 'PERFECT' ? '#05d594' : '#38bdf8';
-      this._spawnParticles(x, y, color, label === 'PERFECT' ? 10 : 6);
-      this.popups.push({ text: label, color, x, y: y - 28, alpha: 1 });
+      const color = label === 'PERFECT+' ? '#ffd166' : (label === 'PERFECT' ? '#05d594' : '#38bdf8');
+      this._spawnParticles(x, y, color, label.startsWith('PERFECT') ? 10 : 6);
+      this.popups.push({ text: label, sub: subTag, color, x, y: y - 28, alpha: 1 });
       if (this.combo > 0 && this.combo !== this.lastMilestone &&
           (this.combo === 25 || this.combo === 50 || this.combo % 50 === 0)) {
         this.lastMilestone = this.combo;
@@ -359,7 +414,7 @@
       this._emitHud();
     }
 
-    _registerMiss(x, y) {
+    _registerMiss(x, y, label = 'MISS') {
       this.combo = 0;
       this.lastMilestone = 0;
       this.miss++;
@@ -367,7 +422,7 @@
       this.runnerMood = 'miss';
       this.moodTimer = 0.36;
       this.screenShake = 5;
-      this.popups.push({ text: 'MISS', color: '#f43f5e', x, y: y - 24, alpha: 1 });
+      this.popups.push({ text: label, sub: '', color: '#f43f5e', x, y: y - 24, alpha: 1 });
       this._emitHud();
 
       if (this.hp <= 0 && !this.noFail && !this.finished) {
@@ -457,21 +512,32 @@
         if (n.judged) continue;
         if (n.type === 'hold') {
           if (n.holding) {
+            const u = Math.max(0, Math.min(1, (songTime - n.time) / Math.max(0.05, n.endTime - n.time)));
+            const activeLane = Math.round(n.lane + (n.endLane - n.lane) * u);
+            const pt = this._laneCoords(activeLane, 1);
+
             if (songTime >= n.endTime) {
               n.holding = false;
               n.judged = true;
-              const pt = this._laneCoords(n.lane, 1);
-              this.score += this.feverActive ? 360 : 180;
-              this._spawnParticles(pt.x, pt.y, '#05d594', 10);
-              this._emitHud();
-            } else if (this.laneDown[n.lane] <= 0) {
-              n.holding = false;
-              n.judged = true;
-            } else if (nowMs - this._lastHudEmitMs > 95) {
-              const pt = this._laneCoords(n.lane, 1);
-              this.score += this.feverActive ? 30 : 15;
-              this._spawnParticles(pt.x, pt.y, LANE_COLORS[n.lane], 2);
-              this._emitHud();
+              this.sound.playSfx('hitPerfect', 0.72);
+              this._registerHit('PERFECT', 220, pt.x, pt.y, '');
+            } else {
+              const holdingMatch = this.laneDown[activeLane] > 0 || this.laneDown[n.lane] > 0 || this.laneDown[n.endLane] > 0;
+              if (!holdingMatch) {
+                n.releaseGrace += dt;
+                if (n.releaseGrace > 0.10) {
+                  n.holding = false;
+                  n.judged = true;
+                  this._registerMiss(pt.x, pt.y, 'LEPAS');
+                }
+              } else {
+                n.releaseGrace = 0;
+                if (nowMs - this._lastHudEmitMs > 95) {
+                  this.score += this.feverActive ? 32 : 16;
+                  this._spawnParticles(pt.x, pt.y, LANE_COLORS[activeLane % LANE_COLORS.length], 2);
+                  this._emitHud();
+                }
+              }
             }
           } else if (songTime - n.time > this.missSec) {
             n.judged = true;
@@ -507,7 +573,7 @@
         return;
       }
 
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < this.laneCount; i++) {
         this.laneFlash[i] = Math.max(0, this.laneFlash[i] - dt * 5.2);
       }
       this.screenShake = Math.max(0, this.screenShake - dt * 26);
@@ -537,7 +603,6 @@
       const beatAng = (songTime * this.bpm * Math.PI) / 60;
       const swing = Math.sin(beatAng * 0.5) * 0.3;
 
-      // Sweeping concert stage spotlights
       for (let i = 0; i < 2; i++) {
         const sx = w * (0.22 + i * 0.56);
         ctx.save();
@@ -556,7 +621,6 @@
         ctx.restore();
       }
 
-      // Stage Jumbo LED Cover Screen behind Aura-Chan
       const ledW = Math.min(w * 0.34, 290);
       const ledH = h * 0.22;
       const ledX = (w - ledW) * 0.5;
@@ -582,24 +646,24 @@
         ctx.restore();
       }
 
-      // Live FFT Equalizer bars inside stage LED screen
       const barCount = 12;
       const barW = (ledW - 36) / barCount;
       for (let i = 0; i < barCount; i++) {
         const energyVal = (i < 4 ? spec.bass : (i < 8 ? spec.mid : spec.avg)) * (0.7 + ((i * 7) % 5) * 0.14);
         const bh = Math.max(4, Math.min(ledH * 0.72, energyVal * ledH * 1.1));
-        ctx.fillStyle = LANE_COLORS[i % 4];
+        ctx.fillStyle = LANE_COLORS[i % LANE_COLORS.length];
         ctx.globalAlpha = 0.45;
         ctx.fillRect(ledX + 18 + i * barW, ledY + ledH - 6 - bh, barW - 3, bh);
       }
       ctx.globalAlpha = 1;
 
-      // Concert crowd penlights swaying on left & right wings
       const crowdSide = (startX, endX, dir) => {
         for (let i = 0; i < 6; i++) {
           const cx = startX + ((endX - startX) * (i + 0.5)) / 6;
           const cy = h * 0.64 + (i % 2) * 28;
-          const col = this.feverActive ? LANE_COLORS[(i + Math.floor(songTime * 4)) % 4] : LANE_COLORS[i % 4];
+          const col = this.feverActive
+            ? LANE_COLORS[(i + Math.floor(songTime * 4)) % LANE_COLORS.length]
+            : LANE_COLORS[i % LANE_COLORS.length];
           ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
           ctx.beginPath();
           ctx.arc(cx, cy, 12, 0, Math.PI * 2);
@@ -615,10 +679,9 @@
           ctx.restore();
         }
       };
-      crowdSide(12, w * 0.19, 1);
-      crowdSide(w * 0.81, w - 12, -1);
+      crowdSide(8, w * 0.13, 1);
+      crowdSide(w * 0.87, w - 8, -1);
 
-      // Dancing Aura-Chan Idol at center concert stage!
       if (global.AuraMascot) {
         global.AuraMascot.draw(ctx, {
           x: w * 0.5,
@@ -635,32 +698,27 @@
     }
 
     _renderHighway(ctx, w, h, songTime) {
-      const topY = h * 0.28;
-      const hitY = h * 0.85;
-      const topW = Math.min(w * 0.24, 240);
-      const botW = Math.min(w * 0.72, h * 1.48);
-      const cx = w * 0.5;
+      const { topY, hitY, topW, botW, cx } = this._getHighwayBounds();
 
-      // Highway deck fill
-      ctx.fillStyle = 'rgba(7, 11, 20, 0.88)';
+      // Dark high-contrast 6-lane highway deck
+      ctx.fillStyle = 'rgba(5, 8, 16, 0.92)';
       ctx.beginPath();
       ctx.moveTo(cx - topW * 0.5, topY);
       ctx.lineTo(cx + topW * 0.5, topY);
-      ctx.lineTo(cx + botW * 0.5, hitY + 26);
-      ctx.lineTo(cx - botW * 0.5, hitY + 26);
+      ctx.lineTo(cx + botW * 0.5, hitY + 28);
+      ctx.lineTo(cx - botW * 0.5, hitY + 28);
       ctx.closePath();
       ctx.fill();
 
-      // Pressed / Flash lane glow columns
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < this.laneCount; i++) {
         const flash = Math.max(this.laneFlash[i], this.laneDown[i] > 0 ? 0.5 : 0);
         if (flash > 0.02) {
-          const tL = cx - topW * 0.5 + (i / 4) * topW;
-          const tR = cx - topW * 0.5 + ((i + 1) / 4) * topW;
-          const bL = cx - botW * 0.5 + (i / 4) * botW;
-          const bR = cx - botW * 0.5 + ((i + 1) / 4) * botW;
-          ctx.fillStyle = LANE_COLORS[i];
-          ctx.globalAlpha = flash * 0.26;
+          const tL = cx - topW * 0.5 + (i / this.laneCount) * topW;
+          const tR = cx - topW * 0.5 + ((i + 1) / this.laneCount) * topW;
+          const bL = cx - botW * 0.5 + (i / this.laneCount) * botW;
+          const bR = cx - botW * 0.5 + ((i + 1) / this.laneCount) * botW;
+          ctx.fillStyle = LANE_COLORS[i % LANE_COLORS.length];
+          ctx.globalAlpha = flash * 0.25;
           ctx.beginPath();
           ctx.moveTo(tL, topY);
           ctx.lineTo(tR, topY);
@@ -672,19 +730,20 @@
         }
       }
 
-      // Lane divider rails
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-      ctx.lineWidth = 1.5;
-      for (let i = 0; i <= 4; i++) {
-        const tx = cx - topW * 0.5 + (i / 4) * topW;
-        const bx = cx - botW * 0.5 + (i / 4) * botW;
+      // Lane divider rails (center hand split line brighter)
+      for (let i = 0; i <= this.laneCount; i++) {
+        const isCenter = i === Math.floor(this.laneCount / 2);
+        const tx = cx - topW * 0.5 + (i / this.laneCount) * topW;
+        const bx = cx - botW * 0.5 + (i / this.laneCount) * botW;
+        ctx.strokeStyle = isCenter ? 'rgba(255, 255, 255, 0.34)' : 'rgba(255, 255, 255, 0.14)';
+        ctx.lineWidth = isCenter ? 2 : 1.3;
         ctx.beginPath();
         ctx.moveTo(tx, topY);
-        ctx.lineTo(bx, hitY + 24);
+        ctx.lineTo(bx, hitY + 26);
         ctx.stroke();
       }
 
-      // Scrolling beat grid horizontal bars along the 3D highway
+      // Beat grid horizontal bars along 3D highway
       const beatPeriod = 60 / Math.max(60, this.bpm);
       const firstBeat = Math.floor(songTime / beatPeriod) * beatPeriod;
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
@@ -701,7 +760,6 @@
         ctx.stroke();
       }
 
-      // Judgment line & 4 target receptors
       ctx.strokeStyle = this.feverActive ? '#ffd166' : '#ffffff';
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -709,21 +767,22 @@
       ctx.lineTo(cx + botW * 0.5, hitY);
       ctx.stroke();
 
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < this.laneCount; i++) {
         const pt = this._laneCoords(i, 1);
         const flash = this.laneFlash[i];
-        ctx.fillStyle = flash > 0 ? `${LANE_COLORS[i]}55` : 'rgba(255, 255, 255, 0.08)';
-        ctx.strokeStyle = LANE_COLORS[i];
-        ctx.lineWidth = 2.6;
+        const col = LANE_COLORS[i % LANE_COLORS.length];
+        ctx.fillStyle = flash > 0 ? `${col}55` : 'rgba(255, 255, 255, 0.08)';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        ctx.roundRect(pt.x - pt.laneW * 0.40, hitY - 12 - flash * 3, pt.laneW * 0.80, 24 + flash * 6, 8);
+        ctx.roundRect(pt.x - pt.laneW * 0.41, hitY - 12 - flash * 3, pt.laneW * 0.82, 24 + flash * 6, 7);
         ctx.fill();
         ctx.stroke();
       }
     }
 
     _renderNotes(ctx, songTime) {
-      // Draw Chord golden sync beam connecting simultaneous chord pairs
+      // Chord golden sync beams
       for (let i = 0; i < this.notes.length - 1; i++) {
         const a = this.notes[i];
         const b = this.notes[i + 1];
@@ -733,7 +792,7 @@
             const p = Math.pow(lin, 1.85);
             const ptA = this._laneCoords(a.lane, p);
             const ptB = this._laneCoords(b.lane, p);
-            ctx.strokeStyle = 'rgba(255, 209, 102, 0.8)';
+            ctx.strokeStyle = 'rgba(255, 209, 102, 0.82)';
             ctx.lineWidth = 4 * (0.4 + p * 0.7);
             ctx.beginPath();
             ctx.moveTo(ptA.x, ptA.y);
@@ -751,26 +810,42 @@
           const linTail = 1 - (n.endTime - songTime) / this.approachSec;
           if (linHead < 0 || linTail > 1.05) continue;
 
-          const pH = Math.pow(Math.max(0, Math.min(1.04, linHead)), 1.85);
-          const pT = Math.pow(Math.max(0, Math.min(1.04, linTail)), 1.85);
-          const cH = this._laneCoords(n.lane, pH);
-          const cT = this._laneCoords(n.lane, pT);
+          const col = LANE_COLORS[n.lane % LANE_COLORS.length];
+          const steps = 6;
+          const leftPts = [];
+          const rightPts = [];
+          const dur = Math.max(0.05, n.endTime - n.time);
 
-          ctx.fillStyle = `${LANE_COLORS[n.lane]}48`;
-          ctx.strokeStyle = LANE_COLORS[n.lane];
+          for (let s = 0; s <= steps; s++) {
+            const f = s / steps;
+            const tSample = Math.max(n.holding ? songTime : n.time, n.time + dur * f);
+            const linS = Math.max(0, Math.min(1.03, 1 - (tSample - songTime) / this.approachSec));
+            const pS = Math.pow(linS, 1.85);
+            const laneS = n.lane + (n.endLane - n.lane) * ((tSample - n.time) / dur);
+            const cS = this._laneCoords(laneS, pS);
+            leftPts.push({ x: cS.x - cS.laneW * 0.34, y: cS.y });
+            rightPts.push({ x: cS.x + cS.laneW * 0.34, y: cS.y });
+          }
+
+          ctx.fillStyle = `${col}4a`;
+          ctx.strokeStyle = col;
           ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.moveTo(cT.x - cT.laneW * 0.28, cT.y);
-          ctx.lineTo(cT.x + cT.laneW * 0.28, cT.y);
-          ctx.lineTo(cH.x + cH.laneW * 0.34, cH.y);
-          ctx.lineTo(cH.x - cH.laneW * 0.34, cH.y);
+          ctx.moveTo(leftPts[0].x, leftPts[0].y);
+          for (let s = 1; s < leftPts.length; s++) ctx.lineTo(leftPts[s].x, leftPts[s].y);
+          for (let s = rightPts.length - 1; s >= 0; s--) ctx.lineTo(rightPts[s].x, rightPts[s].y);
           ctx.closePath();
           ctx.fill();
           ctx.stroke();
 
+          const headLane = n.holding
+            ? n.lane + (n.endLane - n.lane) * Math.max(0, Math.min(1, (songTime - n.time) / dur))
+            : n.lane;
+          const pH = Math.pow(Math.max(0, Math.min(1.04, linHead)), 1.85);
+          const cH = this._laneCoords(headLane, pH);
           ctx.fillStyle = '#ffffff';
           ctx.beginPath();
-          ctx.roundRect(cH.x - cH.laneW * 0.36, cH.y - 8, cH.laneW * 0.72, 16, 6);
+          ctx.roundRect(cH.x - cH.laneW * 0.38, cH.y - 8, cH.laneW * 0.76, 16, 6);
           ctx.fill();
           continue;
         }
@@ -780,19 +855,18 @@
 
         const p = Math.pow(lin, 1.85);
         const pt = this._laneCoords(n.lane, p);
-        const noteW = pt.laneW * 0.76;
+        const noteW = pt.laneW * 0.78;
         const noteH = Math.max(8, 20 * (0.35 + p * 0.75));
-        const col = n.type === 'chord' ? '#ffd166' : LANE_COLORS[n.lane];
+        const col = n.type === 'chord' ? '#ffd166' : LANE_COLORS[n.lane % LANE_COLORS.length];
 
         ctx.fillStyle = col;
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = Math.max(1.5, 2.5 * p);
+        ctx.lineWidth = Math.max(1.5, 2.4 * p);
         ctx.beginPath();
         ctx.roundRect(pt.x - noteW * 0.5, pt.y - noteH * 0.5, noteW, noteH, 6);
         ctx.fill();
         ctx.stroke();
 
-        // Upward chevron indicator on Flick notes
         if (n.type === 'flick') {
           ctx.strokeStyle = '#ffd166';
           ctx.lineWidth = Math.max(2, 3 * p);
@@ -833,10 +907,15 @@
         }
         ctx.save();
         ctx.globalAlpha = Math.min(1, pop.alpha);
-        ctx.font = '800 18px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '800 17px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = pop.color;
         ctx.fillText(pop.text, pop.x, pop.y);
+        if (pop.sub) {
+          ctx.font = '800 10.5px "Plus Jakarta Sans", sans-serif';
+          ctx.fillStyle = '#e2e8f0';
+          ctx.fillText(pop.sub, pop.x, pop.y + 13);
+        }
         ctx.restore();
       }
 
@@ -868,7 +947,7 @@
       ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
       ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
       ctx.textAlign = 'center';
-      ctx.fillText('TAP 4 JALUR SESUAI NOT • SWIPE ATAS UNTUK PANAH FLICK', w * 0.5, h - 14);
+      ctx.fillText('6 JALUR IDOL STAGE (3 KIRI | 3 KANAN) • SWIPE BEBAS UTK FLICK', w * 0.5, h - 14);
 
       if (songTime < 0) {
         ctx.font = '800 22px "Plus Jakarta Sans", sans-serif';
@@ -881,4 +960,3 @@
 
   global.DreamsEngine = DreamsEngine;
 })(window);
-

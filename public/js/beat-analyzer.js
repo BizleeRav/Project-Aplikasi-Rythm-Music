@@ -6,8 +6,8 @@
 (function (global) {
   'use strict';
 
-  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v4';
-  const CACHE_PREFIX = 'aurabeat_chart_v4_';
+  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v5';
+  const CACHE_PREFIX = 'aurabeat_chart_v5_';
   const MAX_CACHED_CHARTS = 40;
 
   const DIFFICULTY_PRESETS = {
@@ -617,7 +617,8 @@
     }
 
     /**
-     * Mobile Landscape Muse Dash Chart Generator (2-Lane Air/Ground + Hold + Double + Boss Mash)
+     * Mobile Landscape Cyber Dash Chart Generator
+     * Supports 2-Lane Air/Ground, Hold-while-Tap (Hard), Double, Sawblade Dodges (Medium/Hard) & Boss Mash.
      */
     generateMuseDashChart(features, difficulty = 'medium') {
       const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
@@ -630,12 +631,21 @@
       let lastLane = 1;
       let sameLaneCount = 0;
       let lastDoubleTime = -10;
-      let lastHoldEnd = -1;
+      let activeHold = null; // { lane, endTime }
+      let lastSawTime = -10;
+      const minSawGap = difficulty === 'hard' ? 2.6 : 3.8;
       const notes = [];
 
       for (let i = 0; i < peaks.length; i++) {
         const pk = peaks[i];
-        if (pk.time < lastHoldEnd + 0.14) continue;
+        if (activeHold && pk.time < activeHold.endTime + 0.14) {
+          // On Hard allow simultaneous taps on opposite lane while holding
+          if (difficulty !== 'hard') continue;
+          const oppLane = 1 - activeHold.lane;
+          notes.push({ id: notes.length + 1, time: pk.time, lane: oppLane, type: 'normal' });
+          continue;
+        }
+        activeHold = null;
 
         // Lane 0 = Air (Upper), Lane 1 = Ground (Lower)
         let lane = pk.lowBand * 1.1 >= pk.highBand ? 1 : 0;
@@ -658,19 +668,42 @@
         }
 
         const nextPk = peaks[i + 1];
+        const prevPk = peaks[i - 1];
         const gapToNext = nextPk ? (nextPk.time - pk.time) : 2.0;
+        const gapFromPrev = prevPk ? (pk.time - prevPk.time) : 2.0;
+
         if (preset.allowSlider && gapToNext >= 0.70 && pk.energy > 0.042) {
           const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.42 * fps));
           if (energy[checkFrame] >= pk.energy * 0.76) {
             const holdDur = clamp(gapToNext - 0.22, 0.50, 1.25);
             const endTime = Math.round((pk.time + holdDur) * 1000) / 1000;
-            lastHoldEnd = endTime;
+            activeHold = { lane, endTime };
             notes.push({
               id: notes.length + 1,
               time: pk.time,
               endTime,
               lane,
               type: 'hold'
+            });
+            continue;
+          }
+        }
+
+        // Fair Cyber Sawblade obstacle in Medium / Hard (placed on opposite lane cleanly)
+        if (difficulty !== 'easy' &&
+            pk.time - lastSawTime >= minSawGap &&
+            gapFromPrev >= 0.12 && gapToNext >= 0.12 &&
+            pk.strength < doubleThresh) {
+          const sawLane = 1 - lane;
+          const prevNote = notes[notes.length - 1];
+          const conflictPrev = prevNote && prevNote.lane === sawLane && (pk.time - prevNote.time) < 0.28;
+          if (!conflictPrev) {
+            lastSawTime = pk.time;
+            notes.push({
+              id: notes.length + 1,
+              time: pk.time,
+              lane: sawLane,
+              type: 'saw'
             });
             continue;
           }
@@ -713,15 +746,18 @@
         bpm: features.bpm,
         beatOffset: features.beatOffset,
         duration: features.duration,
-        perfectMs: preset.perfectMs,
-        goodMs: preset.goodMs,
+        perfectPlusMs: 40,
+        perfectMs: Math.max(preset.perfectMs, 65),
+        goodMs: Math.max(preset.goodMs, 115),
         notes
       };
     }
 
     /**
-     * Mobile Rotaeno-Style 360° Gyro/Touch Chart Generator
-     * Uses the same beat-quantized grid with tap, catch-gem arcs, directional flicks, and holds.
+     * Mobile Rotaeno-Style Dual-Thumb + Ergonomic Gyro Star-Ring Chart Generator
+     * - tap/flick: left/right lower thumb arcs (side: 'left' | 'right')
+     * - catch/hold: ergonomic +/-105 deg white Catch Lane centered at bottom PI/2
+     * - rotate: directional CW (+1 red) / CCW (-1 blue) wrist twist prompts
      */
     generateRotaenoChart(features, difficulty = 'medium') {
       const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
@@ -729,16 +765,18 @@
       const { energy, fps } = features;
 
       const sortedStrengths = peaks.map(p => p.strength).sort((a, b) => b - a);
-      const flickThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.14) - 1)] || 999;
+      const rotateThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.12) - 1)] || 999;
+      const flickThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.22) - 1)] || 999;
 
-      // Start near bottom (PI/2 is bottom catch arc, so notes naturally greet the player cleanly)
-      let curAngle = Math.PI * 0.5;
+      const centerAngle = Math.PI * 0.5;
+      const maxArcOffset = 1.78; // ~102 deg each side (reachable cleanly with comfortable wrist tilt)
+      let catchOffset = 0;
       let spinDir = 1;
-      let prevBand = 1;
+      let prevSide = 'right';
+      let sameSideCount = 0;
       let lastEndTime = -1;
+      let lastRotateTime = -10;
       let lastFlickTime = -10;
-      const maxStepRad = difficulty === 'hard' ? 1.45 : (difficulty === 'medium' ? 1.05 : 0.72);
-      const minStepRad = 0.22;
       const notes = [];
 
       for (let i = 0; i < peaks.length; i++) {
@@ -746,31 +784,45 @@
         if (pk.time < lastEndTime + 0.14) continue;
 
         const dt = i > 0 ? Math.max(0.08, pk.time - peaks[i - 1].time) : 0.5;
-        const band = pk.band || 0;
-        if (i > 0 && band !== prevBand && pk.strength > sortedStrengths[Math.floor(sortedStrengths.length * 0.4)] && dt > 0.28) {
-          spinDir *= -1;
+        let side = pk.lowBand * 1.05 >= pk.highBand ? 'left' : 'right';
+        if (side === prevSide) {
+          sameSideCount++;
+          if (sameSideCount >= 3) {
+            side = side === 'left' ? 'right' : 'left';
+            sameSideCount = 0;
+          }
+        } else {
+          sameSideCount = 0;
         }
-        prevBand = band;
+        prevSide = side;
 
-        const isStream = dt <= features.beatPeriod * 0.58;
-        const stepRad = isStream
-          ? clamp((dt / features.beatPeriod) * 0.52, 0.20, 0.48)
-          : clamp((dt / 0.5) * maxStepRad * 0.6, minStepRad, maxStepRad);
-        curAngle = (curAngle + spinDir * stepRad + Math.PI * 4) % (Math.PI * 2);
-        const angleRounded = Math.round(curAngle * 1000) / 1000;
+        const tapAngle = side === 'left'
+          ? Math.PI * (0.68 + ((i * 3) % 5) * 0.05)
+          : Math.PI * (0.12 + ((i * 3) % 5) * 0.05);
+
+        const stepCatch = clamp((dt / Math.max(0.18, features.beatPeriod)) * 0.42, 0.20, 0.72);
+        catchOffset += spinDir * stepCatch;
+        if (catchOffset > maxArcOffset) {
+          catchOffset = maxArcOffset;
+          spinDir = -1;
+        } else if (catchOffset < -maxArcOffset) {
+          catchOffset = -maxArcOffset;
+          spinDir = 1;
+        }
+        const catchAngle = Math.round((centerAngle + catchOffset) * 1000) / 1000;
 
         const nextPk = peaks[i + 1];
         const gapToNext = nextPk ? (nextPk.time - pk.time) : 1.5;
 
-        // Sustained hold arc
+        // Curved Catch / Slide Hold along ergonomic arc
         if (preset.allowSlider && gapToNext >= 0.62 && pk.energy > 0.036) {
           const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.38 * fps));
           if (energy[checkFrame] >= pk.energy * 0.65) {
             const holdDur = clamp(gapToNext - 0.18, 0.45, 1.2);
             const endTime = Math.round((pk.time + holdDur) * 1000) / 1000;
-            const sweepRad = clamp(holdDur * 1.15, 0.5, 1.55) * spinDir;
-            const endAngle = (curAngle + sweepRad + Math.PI * 4) % (Math.PI * 2);
-            curAngle = endAngle;
+            let endOffset = catchOffset + spinDir * clamp(holdDur * 0.85, 0.35, 1.1);
+            endOffset = clamp(endOffset, -maxArcOffset, maxArcOffset);
+            catchOffset = endOffset;
             lastEndTime = endTime;
 
             notes.push({
@@ -778,34 +830,50 @@
               type: 'hold',
               time: pk.time,
               endTime,
-              angle: angleRounded,
-              endAngle: Math.round(endAngle * 1000) / 1000
+              angle: catchAngle,
+              endAngle: Math.round((centerAngle + endOffset) * 1000) / 1000
             });
             continue;
           }
         }
 
-        // Directional flick accent in Medium / Hard
-        const minFlickGap = difficulty === 'hard' ? 1.15 : 1.85;
-        if (preset.allowClickAccent && pk.strength >= flickThresh && pk.time - lastFlickTime >= minFlickGap) {
+        // Directional Rotate prompt on strong drops (Medium / Hard)
+        const minRotateGap = difficulty === 'hard' ? 1.45 : 2.35;
+        if (preset.allowClickAccent && pk.strength >= rotateThresh && pk.time - lastRotateTime >= minRotateGap) {
+          lastRotateTime = pk.time;
+          const dir = (i % 2 === 0 ? 1 : -1);
+          notes.push({
+            id: notes.length + 1,
+            type: 'rotate',
+            time: pk.time,
+            angle: catchAngle,
+            dir
+          });
+          continue;
+        }
+
+        // Omnidirectional Thumb Flick on sharp bright peaks (Medium / Hard)
+        const minFlickGap = difficulty === 'hard' ? 1.25 : 2.05;
+        if (preset.allowClickAccent && pk.highBand > pk.lowBand && pk.strength >= flickThresh && pk.time - lastFlickTime >= minFlickGap) {
           lastFlickTime = pk.time;
           notes.push({
             id: notes.length + 1,
             type: 'flick',
             time: pk.time,
-            angle: angleRounded,
-            dir: spinDir
+            side,
+            angle: Math.round(tapAngle * 1000) / 1000
           });
           continue;
         }
 
-        // Curved catch gem on fast melodic runs in Medium / Hard
-        if (preset.allowClickAccent && isStream && i % 2 === 1) {
+        // Catch droplet streams on smooth rhythmic runs in Medium / Hard (also 1/3 on Easy transition)
+        const isStream = dt <= features.beatPeriod * 0.62;
+        if ((preset.allowClickAccent && (isStream || i % 4 === 2)) || (difficulty === 'easy' && i % 5 === 3)) {
           notes.push({
             id: notes.length + 1,
             type: 'catch',
             time: pk.time,
-            angle: angleRounded
+            angle: catchAngle
           });
           continue;
         }
@@ -814,8 +882,8 @@
           id: notes.length + 1,
           type: 'tap',
           time: pk.time,
-          angle: angleRounded,
-          band
+          side,
+          angle: Math.round(tapAngle * 1000) / 1000
         });
       }
 
@@ -828,16 +896,18 @@
         bpm: features.bpm,
         beatOffset: features.beatOffset,
         duration: features.duration,
-        catchArcDeg: difficulty === 'easy' ? 92 : (difficulty === 'medium' ? 78 : 66),
+        catchArcDeg: difficulty === 'easy' ? 86 : (difficulty === 'medium' ? 74 : 64),
         approachSec: preset.approachSec,
-        perfectMs: Math.max(preset.perfectMs, 50),
-        goodMs: Math.max(preset.goodMs, 105),
+        perfectPlusMs: 40,
+        perfectMs: 80,
+        goodMs: 120,
         notes
       };
     }
 
     /**
-     * Mobile Hololive Dreams-Style 4-Lane 3D Concert Stage Chart Generator
+     * Mobile Hololive Dreams (HoloDori) Authentic 6-Lane 3D Concert Stage Chart Generator
+     * Lanes 0..2 (left thumb), Lanes 3..5 (right thumb) + Curved Slides + Dual-Hand Chords + Omnidirectional Flicks.
      */
     generateDreamsChart(features, difficulty = 'medium') {
       const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
@@ -846,11 +916,11 @@
 
       const sortedStrengths = peaks.map(p => p.strength).sort((a, b) => b - a);
       const chordThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.14) - 1)] || 999;
-      const flickThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.18) - 1)] || 999;
+      const flickThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.19) - 1)] || 999;
 
-      let prevLane = 1;
+      let prevLane = 2;
       let sameLaneCount = 0;
-      let lastEndTime = -1;
+      let activeHold = null; // { lane, endLane, endTime }
       let lastChordTime = -10;
       let lastFlickTime = -10;
       let chordGroupSeq = 0;
@@ -858,18 +928,27 @@
 
       for (let i = 0; i < peaks.length; i++) {
         const pk = peaks[i];
-        if (pk.time < lastEndTime + 0.14) continue;
+        if (activeHold && pk.time < activeHold.endTime + 0.14) {
+          // On Hard allow opposite-hand tap notes while holding a 6-lane slide
+          if (difficulty !== 'hard') continue;
+          const holdOnLeft = activeHold.endLane <= 2;
+          const oppLane = holdOnLeft ? (3 + (i % 3)) : (i % 3);
+          notes.push({ id: notes.length + 1, time: pk.time, lane: oppLane, type: 'tap' });
+          continue;
+        }
+        activeHold = null;
 
-        // Spectral tilt maps bass -> left lanes (0/1), vocal/treble -> right lanes (2/3)
+        // Map spectral brightness across 6 lanes (0..5)
         const totalBand = Math.max(0.0001, pk.lowBand + pk.highBand);
         const brightness = pk.highBand / totalBand;
-        let lane = clamp(Math.floor(brightness * 4 + (i % 2 === 0 ? -0.35 : 0.35)), 0, 3);
+        let lane = clamp(Math.floor(brightness * 6 + (i % 2 === 0 ? -0.45 : 0.45)), 0, 5);
 
         if (lane === prevLane) {
           sameLaneCount++;
-          if (sameLaneCount >= (difficulty === 'hard' ? 3 : 2)) {
+          if (sameLaneCount >= (difficulty === 'hard' ? 2 : 1)) {
             const step = (i % 2 === 0 ? 1 : -1);
-            lane = (lane + step + 4) % 4;
+            lane = clamp(lane + step, 0, 5);
+            if (lane === prevLane) lane = (lane + 1) % 6;
             sameLaneCount = 0;
           }
         } else {
@@ -877,18 +956,19 @@
         }
         prevLane = lane;
 
-        // Simultaneous 2-lane chord on strong beats (Medium / Hard)
+        // Simultaneous 2-hand Chord (1 left lane 0..2 + 1 right lane 3..5) on strong beats
         const minChordGap = difficulty === 'hard' ? 1.15 : 1.95;
         if (preset.allowDouble && pk.strength >= chordThresh && pk.time - lastChordTime >= minChordGap) {
           lastChordTime = pk.time;
           chordGroupSeq++;
-          const partnerLane = (lane + 2) % 4;
-          notes.push({ id: notes.length + 1, time: pk.time, lane: Math.min(lane, partnerLane), type: 'chord', chordGroup: chordGroupSeq });
-          notes.push({ id: notes.length + 2, time: pk.time, lane: Math.max(lane, partnerLane), type: 'chord', chordGroup: chordGroupSeq });
+          const leftLane = lane <= 2 ? lane : (i % 3);
+          const rightLane = lane >= 3 ? lane : (3 + ((i + 1) % 3));
+          notes.push({ id: notes.length + 1, time: pk.time, lane: leftLane, type: 'chord', chordGroup: chordGroupSeq });
+          notes.push({ id: notes.length + 2, time: pk.time, lane: rightLane, type: 'chord', chordGroup: chordGroupSeq });
           continue;
         }
 
-        // Sustained 3D hold ribbon
+        // Curved Slide / Hold Ribbon
         const nextPk = peaks[i + 1];
         const gapToNext = nextPk ? (nextPk.time - pk.time) : 1.5;
         if (preset.allowSlider && gapToNext >= 0.65 && pk.energy > 0.04) {
@@ -896,19 +976,22 @@
           if (energy[checkFrame] >= pk.energy * 0.72) {
             const holdDur = clamp(gapToNext - 0.2, 0.45, 1.25);
             const endTime = Math.round((pk.time + holdDur) * 1000) / 1000;
-            lastEndTime = endTime;
+            const curveStep = difficulty === 'easy' ? 0 : (lane <= 2 ? (lane < 2 ? 1 : -1) : (lane > 3 ? -1 : 1));
+            const endLane = clamp(lane + curveStep, 0, 5);
+            activeHold = { lane, endLane, endTime };
             notes.push({
               id: notes.length + 1,
               time: pk.time,
               endTime,
               lane,
+              endLane,
               type: 'hold'
             });
             continue;
           }
         }
 
-        // Upward Flick on bright treble peaks (Medium / Hard)
+        // Omnidirectional Flick on bright treble peaks (Medium / Hard)
         const minFlickGap = difficulty === 'hard' ? 1.3 : 2.1;
         if (preset.allowClickAccent && pk.highBand > pk.lowBand * 0.85 && pk.strength >= flickThresh && pk.time - lastFlickTime >= minFlickGap) {
           lastFlickTime = pk.time;
@@ -934,13 +1017,15 @@
 
       return {
         mode: 'dreams',
+        laneCount: 6,
         difficulty,
         bpm: features.bpm,
         beatOffset: features.beatOffset,
         duration: features.duration,
         approachSec: preset.approachSec,
-        perfectMs: Math.max(preset.perfectMs, 52),
-        goodMs: Math.max(preset.goodMs, 108),
+        perfectPlusMs: 40,
+        perfectMs: 75,
+        goodMs: 115,
         notes
       };
     }

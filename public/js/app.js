@@ -29,9 +29,9 @@
   };
 
   const MOBILE_MODE_META = {
-    musedash: { label: 'DASH', hint: 'Tap kiri = Atas • Tap kanan = Bawah' },
-    rotaeno: { label: 'ROTAENO', hint: 'Miringkan HP / Geser + Tap Lingkaran 360°' },
-    dreams: { label: 'DREAMS', hint: 'Tap 4 Jalur Panggung • Swipe atas untuk Flick' }
+    musedash: { label: 'DASH', hint: 'Tap Kiri = Atas • Kanan = Bawah • Hindari Gergaji Merah!' },
+    rotaeno: { label: 'ROTAENO', hint: 'Tap Kiri/Kanan • Miringkan HP untuk Catch & Panah Putar' },
+    dreams: { label: 'DREAMS', hint: '6 Jalur Idol Stage • Swipe bebas untuk panah Flick' }
   };
 
   const initialSettings = loadSettings();

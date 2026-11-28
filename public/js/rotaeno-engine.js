@@ -1,11 +1,8 @@
 /**
- * AuraBeat Rotaeno Engine (Dedicated Mobile 360° Gyro + Touch Star-Ring Mode)
- * Controls:
- *  - DeviceOrientation Gyroscope roll steers the 360° star-ring naturally in landscape
- *  - Horizontal Touch-Drag anywhere also steers smoothly (works even without gyro / on table)
- *  - Tap anywhere on lower/outer ring hits TAP notes & auto-tracks CATCH / HOLD notes
- *  - Quick Swipe or rapid Twist hits directional FLICK notes
- *  - Keyboard fallback: ArrowLeft/A & ArrowRight/D steer, Space/J/K tap, W/S flick
+ * AuraBeat Rotaeno Engine (Authentic Dual-Thumb + Ergonomic Gyro Star-Ring)
+ * - Tap & Flick notes spawn on Left/Right lower arcs -> hit comfortably with Left/Right thumbs (no 360 wrist twist needed for taps)
+ * - Catch Droplets & Hold Slides glide down ergonomic +/-105 deg white Catch Lanes -> steer wrist/drag cleanly into bottom Catch Arc at 0ms
+ * - Rotate Prompts (Red CW / Cyan CCW outer arrows) -> twist phone wrist or swipe in arrow direction
  */
 (function (global) {
   'use strict';
@@ -28,6 +25,10 @@
     return a + diff * t;
   }
 
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
+
   class RotaenoEngine {
     constructor(opts) {
       this.canvas = opts.canvas;
@@ -45,16 +46,19 @@
         ...n,
         hit: false,
         judged: false,
+        holding: false,
+        releaseGrace: 0,
         lastTickTime: -1
       }));
 
       this.bpm = this.chart.bpm || 120;
       this.duration = this.chart.duration || 120;
-      this.approachSec = (this.chart.approachSec || 1.1) / Math.max(0.75, Math.min(1.5, this.noteSpeed));
-      this.catchHalfArc = (((this.chart.catchArcDeg || 78) * Math.PI) / 180) * 0.5;
-      this.perfectSec = (this.chart.perfectMs || 55) / 1000;
-      this.goodSec = (this.chart.goodMs || 110) / 1000;
-      this.missSec = Math.max(0.155, this.goodSec + 0.045);
+      this.approachSec = (this.chart.approachSec || 1.05) / Math.max(0.75, Math.min(1.5, this.noteSpeed));
+      this.catchHalfArc = (((this.chart.catchArcDeg || 74) * Math.PI) / 180) * 0.5;
+      this.perfectPlusSec = (this.chart.perfectPlusMs || 40) / 1000;
+      this.perfectSec = (this.chart.perfectMs || 80) / 1000;
+      this.goodSec = (this.chart.goodMs || 120) / 1000;
+      this.missSec = Math.max(0.155, this.goodSec + 0.035);
 
       this.score = 0;
       this.combo = 0;
@@ -70,7 +74,7 @@
       this.feverTimeLeft = 0;
       this.lastMilestone = 0;
 
-      // Steering state
+      // Steering (0 = bottom center PI/2)
       this.stageAngle = Math.PI * 0.5;
       this.targetStageAngle = Math.PI * 0.5;
       this.steerVel = 0;
@@ -83,6 +87,7 @@
       this.runnerMood = 'idle';
       this.moodTimer = 0;
       this.catchFlash = 0;
+      this.sideFlash = [0, 0];
       this.screenShake = 0;
       this.activeTouches = new Map();
       this.keysDown = new Set();
@@ -220,7 +225,9 @@
       this.gyroBaseline = null;
       this.gyroSamples = [];
       this.gyroOffsetAngle = 0;
-      this.popups.push({ text: 'GYRO RESET!', color: '#38bdf8', x: this.cx, y: this.cy - 40, alpha: 1.1 });
+      this.touchSteerOffset = Math.PI * 0.5;
+      this.targetStageAngle = Math.PI * 0.5;
+      this.popups.push({ text: 'GYRO RESET!', sub: '', color: '#38bdf8', x: this.cx, y: this.cy - 40, alpha: 1.1 });
     }
 
     _handleOrientation(e) {
@@ -244,9 +251,30 @@
       }
 
       this.gyroActive = true;
-      const deltaRad = ((rollDeg - this.gyroBaseline) * Math.PI) / 180;
-      this.gyroOffsetAngle = deltaRad * 2.1 * this.gyroSensitivity;
-      this.targetStageAngle = this.touchSteerOffset + this.gyroOffsetAngle;
+      // Ergonomic mapping: +/-42 deg comfortable wrist roll covers +/-108 deg Catch Arc
+      const clampedDeg = clamp(rollDeg - this.gyroBaseline, -50, 50);
+      this.gyroOffsetAngle = ((clampedDeg * 2.4 * this.gyroSensitivity) * Math.PI) / 180;
+      this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, Math.PI * 0.5 - 1.95, Math.PI * 0.5 + 1.95);
+    }
+
+    _findThumbCandidate(side, includeFlick) {
+      const songTime = this.sound.getSongTime();
+      let best = null;
+      let bestAbs = this.missSec;
+      for (const n of this.notes) {
+        if (n.judged || n.type === 'catch' || n.type === 'hold' || n.type === 'rotate') continue;
+        if (!includeFlick && n.type === 'flick') continue;
+        if (n.side !== side) continue;
+        const delta = n.time - songTime;
+        if (delta < -this.missSec) continue;
+        if (delta > this.missSec) break;
+        const absD = Math.abs(delta);
+        if (absD < bestAbs) {
+          bestAbs = absD;
+          best = n;
+        }
+      }
+      return best;
     }
 
     _handleTouchStart(e) {
@@ -256,17 +284,29 @@
       for (const t of e.changedTouches) {
         const lx = t.clientX - rect.left;
         const ly = t.clientY - rect.top;
-        // Tap top-right GYRO pill to recalibrate
         if (lx > this.width - 130 && ly > 52 && ly < 92) {
           this.recalibrateGyro();
           continue;
         }
-        this.activeTouches.set(t.identifier, {
+        const side = lx < this.width * 0.5 ? 'left' : 'right';
+        this.sideFlash[side === 'left' ? 0 : 1] = 1;
+
+        // Arm Flick note if closest in-window note is flick; otherwise hit Tap immediately!
+        const candidate = this._findThumbCandidate(side, true);
+        const st = {
+          side,
+          startX: t.clientX,
+          startY: t.clientY,
           lastX: t.clientX,
           lastY: t.clientY,
-          flicked: false
-        });
-        this._triggerTap(false);
+          movedDist: 0,
+          armedFlick: (candidate && candidate.type === 'flick') ? candidate : null
+        };
+        this.activeTouches.set(t.identifier, st);
+
+        if (candidate && candidate.type === 'tap') {
+          this._scoreThumbNote(candidate, false);
+        }
       }
     }
 
@@ -280,13 +320,27 @@
         const dy = t.clientY - st.lastY;
         st.lastX = t.clientX;
         st.lastY = t.clientY;
+        st.movedDist += Math.hypot(dx, dy);
 
-        this.touchSteerOffset += (dx / Math.max(180, this.width * 0.4)) * Math.PI * 1.45;
-        this.targetStageAngle = this.touchSteerOffset + this.gyroOffsetAngle;
+        // Steer Catch / Hold cleanly when dragging horizontally > 6px
+        if (Math.abs(t.clientX - st.startX) > 6) {
+          this.touchSteerOffset = clamp(
+            this.touchSteerOffset + (dx / Math.max(180, this.width * 0.36)) * Math.PI * 1.4,
+            Math.PI * 0.5 - 1.9,
+            Math.PI * 0.5 + 1.9
+          );
+          this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, Math.PI * 0.5 - 1.95, Math.PI * 0.5 + 1.95);
+        }
 
-        if (!st.flicked && (dy < -16 || Math.hypot(dx, dy) > 22)) {
-          st.flicked = true;
-          this._triggerTap(true);
+        // Omnidirectional Flick trigger
+        if (st.armedFlick && !st.armedFlick.judged && Math.hypot(t.clientX - st.startX, t.clientY - st.startY) >= 14) {
+          this._scoreThumbNote(st.armedFlick, true);
+          st.armedFlick = null;
+        }
+
+        // Allow horizontal swipe fallback to clear Rotate prompt for no-gyro devices
+        if (Math.abs(dx) > 10) {
+          this._tryRotateByGesture(dx > 0 ? 1 : -1);
         }
       }
     }
@@ -294,7 +348,14 @@
     _handleTouchEnd(e) {
       e.preventDefault();
       for (const t of e.changedTouches) {
-        this.activeTouches.delete(t.identifier);
+        const st = this.activeTouches.get(t.identifier);
+        if (st) {
+          // Forgive incomplete swipe on armed flick -> register GOOD instead of sudden miss
+          if (st.armedFlick && !st.armedFlick.judged) {
+            this._scoreThumbNote(st.armedFlick, false);
+          }
+          this.activeTouches.delete(t.identifier);
+        }
       }
     }
 
@@ -307,7 +368,10 @@
         this.recalibrateGyro();
         return;
       }
-      this._triggerTap(false);
+      const side = lx < this.width * 0.5 ? 'left' : 'right';
+      this.sideFlash[side === 'left' ? 0 : 1] = 1;
+      const cand = this._findThumbCandidate(side, true);
+      if (cand) this._scoreThumbNote(cand, cand.type === 'flick');
     }
 
     _handleKeyDown(e) {
@@ -319,10 +383,14 @@
       }
       if (!this.running || this.paused || this.finished) return;
       this.keysDown.add(e.code);
-      if (e.code === 'Space' || e.code === 'KeyJ' || e.code === 'KeyK') {
-        this._triggerTap(false);
-      } else if (e.code === 'KeyW' || e.code === 'KeyS') {
-        this._triggerTap(true);
+      if (e.code === 'KeyF' || e.code === 'KeyD') {
+        this.sideFlash[0] = 1;
+        const cand = this._findThumbCandidate('left', true);
+        if (cand) this._scoreThumbNote(cand, cand.type === 'flick');
+      } else if (e.code === 'KeyJ' || e.code === 'KeyK') {
+        this.sideFlash[1] = 1;
+        const cand = this._findThumbCandidate('right', true);
+        if (cand) this._scoreThumbNote(cand, cand.type === 'flick');
       }
     }
 
@@ -330,61 +398,54 @@
       this.keysDown.delete(e.code);
     }
 
-    _triggerTap(isFlickGesture) {
+    _tryRotateByGesture(dir) {
       const songTime = this.sound.getSongTime();
-      this.catchFlash = 1;
-
-      let best = null;
-      let bestAbs = this.missSec;
       for (const n of this.notes) {
-        if (n.judged || n.type === 'catch' || n.type === 'hold') continue;
-        const dt = n.time - songTime;
-        if (dt < -this.missSec) continue;
-        if (dt > this.missSec) break;
-        const aDiff = angleDiff(n.angle, this.stageAngle);
-        if (aDiff > this.catchHalfArc * 1.35) continue;
-        const absD = Math.abs(dt);
-        if (absD < bestAbs) {
-          bestAbs = absD;
-          best = n;
+        if (n.judged || n.type !== 'rotate') continue;
+        if (Math.abs(n.time - songTime) <= this.goodSec && n.dir === dir) {
+          n.judged = true;
+          n.hit = true;
+          this.sound.playSfx('spinTick', 0.9);
+          this._registerHit('PERFECT+', 360, this.cx, this.cy + this.ringR, '#ffd166', 'ROTATE!');
+          return true;
         }
       }
+      return false;
+    }
 
-      if (!best) {
-        this.sound.playSfx('tick', 0.35);
+    _scoreThumbNote(note, didFlick) {
+      const songTime = this.sound.getSongTime();
+      const delta = note.time - songTime;
+      const absD = Math.abs(delta);
+      const timingTag = delta > 0 ? 'EARLY' : 'LATE';
+
+      note.judged = true;
+      note.hit = true;
+      const pt = this._thumbScreenPos(note.angle, 1);
+
+      if (global.AuraBeatAndroid && typeof global.AuraBeatAndroid.vibrate === 'function') {
+        global.AuraBeatAndroid.vibrate(11);
+      }
+
+      if (note.type === 'flick') {
+        this.sound.playSfx('spinTick', 0.88);
+        if (didFlick && absD <= this.perfectPlusSec) this._registerHit('PERFECT+', 350, pt.x, pt.y, '#ffd166', '');
+        else if (didFlick || absD <= this.perfectSec) this._registerHit('PERFECT', 320, pt.x, pt.y, '#05d594', '');
+        else this._registerHit('GOOD', 180, pt.x, pt.y, '#38bdf8', timingTag);
         return;
       }
 
-      best.judged = true;
-      best.hit = true;
-      const bx = this.cx;
-      const by = this.cy + this.ringR;
-
-      if (global.AuraBeatAndroid && typeof global.AuraBeatAndroid.vibrate === 'function') {
-        global.AuraBeatAndroid.vibrate(12);
-      }
-
-      if (best.type === 'flick') {
-        this.sound.playSfx('spinTick', 0.9);
-        const fastTwist = Math.abs(this.steerVel) > 1.6 || isFlickGesture;
-        const label = fastTwist || bestAbs <= this.perfectSec ? 'PERFECT' : 'GOOD';
-        this._registerHit(label, label === 'PERFECT' ? 350 : 200, bx, by, '#ffd166');
-      } else {
-        this.sound.playSfx(bestAbs <= this.perfectSec ? 'dashAir' : 'hitGood', 0.8);
-        if (bestAbs <= this.perfectSec) {
-          this._registerHit('PERFECT', 300, bx, by, '#05d594');
-        } else if (bestAbs <= this.goodSec) {
-          this._registerHit('GOOD', 160, bx, by, '#38bdf8');
-        } else {
-          this._registerMiss(bx, by);
-        }
-      }
+      this.sound.playSfx(absD <= this.perfectSec ? 'dashAir' : 'hitGood', 0.8);
+      if (absD <= this.perfectPlusSec) this._registerHit('PERFECT+', 320, pt.x, pt.y, '#ffd166', '');
+      else if (absD <= this.perfectSec) this._registerHit('PERFECT', 300, pt.x, pt.y, '#05d594', '');
+      else if (absD <= this.goodSec) this._registerHit('GOOD', 160, pt.x, pt.y, '#38bdf8', timingTag);
+      else this._registerMiss(pt.x, pt.y);
     }
 
-    _registerHit(label, basePts, x, y, color) {
+    _registerHit(label, basePts, x, y, color, subTag = '') {
       this.combo++;
       if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-      if (label === 'PERFECT') this.perfect++;
+      if (label === 'PERFECT' || label === 'PERFECT+') this.perfect++;
       else this.good++;
 
       this.runnerMood = 'happy';
@@ -396,18 +457,18 @@
       this.score += Math.round(basePts * comboMult * feverMult);
 
       if (!this.feverActive) {
-        this.fever = Math.min(100, this.fever + (label === 'PERFECT' ? 4.2 : 2.3));
+        this.fever = Math.min(100, this.fever + (label.startsWith('PERFECT') ? 4.2 : 2.3));
         if (this.fever >= 100) {
           this.feverActive = true;
           this.feverTimeLeft = 7.5;
           this.hp = Math.min(this.maxHp, this.hp + 15);
           this.sound.playSfx('fever');
-          this.popups.push({ text: 'STAR WARP x2!', color: '#ffd166', x: this.cx, y: this.cy - 20, alpha: 1.3 });
+          this.popups.push({ text: 'STAR WARP x2!', sub: '', color: '#ffd166', x: this.cx, y: this.cy - 20, alpha: 1.3 });
         }
       }
 
-      this._spawnParticles(x, y, color, label === 'PERFECT' ? 10 : 6);
-      this.popups.push({ text: label, color, x, y: y - 28, alpha: 1 });
+      this._spawnParticles(x, y, color, label.startsWith('PERFECT') ? 10 : 6);
+      this.popups.push({ text: label, sub: subTag, color, x, y: y - 26, alpha: 1 });
       if (this.combo > 0 && this.combo !== this.lastMilestone &&
           (this.combo === 25 || this.combo === 50 || this.combo % 50 === 0)) {
         this.lastMilestone = this.combo;
@@ -430,7 +491,7 @@
       this.runnerMood = 'miss';
       this.moodTimer = 0.36;
       this.screenShake = 5;
-      this.popups.push({ text: 'MISS', color: '#f43f5e', x, y: y - 24, alpha: 1 });
+      this.popups.push({ text: 'MISS', sub: '', color: '#f43f5e', x, y: y - 24, alpha: 1 });
       this._emitHud();
 
       if (this.hp <= 0 && !this.noFail && !this.finished) {
@@ -493,7 +554,7 @@
       });
     }
 
-    _noteScreenPos(worldAngle, progress) {
+    _catchScreenPos(worldAngle, progress) {
       const scrAng = Math.PI * 0.5 + (worldAngle - this.stageAngle);
       const r = this.ringR * Math.pow(Math.max(0, progress), 2.05);
       return {
@@ -501,6 +562,16 @@
         y: this.cy + Math.sin(scrAng) * r,
         r,
         scrAng
+      };
+    }
+
+    _thumbScreenPos(fixedAngle, progress) {
+      const r = this.ringR * Math.pow(Math.max(0, progress), 2.05);
+      return {
+        x: this.cx + Math.cos(fixedAngle) * r,
+        y: this.cy + Math.sin(fixedAngle) * r,
+        r,
+        scrAng: fixedAngle
       };
     }
 
@@ -513,12 +584,12 @@
       const songTime = this.sound.getSongTime();
 
       if (this.keysDown.has('ArrowLeft') || this.keysDown.has('KeyA')) {
-        this.touchSteerOffset -= dt * 3.5;
-        this.targetStageAngle = this.touchSteerOffset + this.gyroOffsetAngle;
+        this.touchSteerOffset = clamp(this.touchSteerOffset - dt * 3.4, Math.PI * 0.5 - 1.9, Math.PI * 0.5 + 1.9);
+        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, Math.PI * 0.5 - 1.95, Math.PI * 0.5 + 1.95);
       }
       if (this.keysDown.has('ArrowRight') || this.keysDown.has('KeyD')) {
-        this.touchSteerOffset += dt * 3.5;
-        this.targetStageAngle = this.touchSteerOffset + this.gyroOffsetAngle;
+        this.touchSteerOffset = clamp(this.touchSteerOffset + dt * 3.4, Math.PI * 0.5 - 1.9, Math.PI * 0.5 + 1.9);
+        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, Math.PI * 0.5 - 1.95, Math.PI * 0.5 + 1.95);
       }
 
       const prevStage = this.stageAngle;
@@ -541,21 +612,38 @@
         if (nowMs - this._lastHudEmitMs > 120) this._emitHud();
       }
 
-      // Check notes
       for (const n of this.notes) {
         if (n.judged) continue;
 
         if (n.type === 'catch') {
-          if (songTime >= n.time - 0.04 && songTime <= n.time + this.goodSec) {
+          // Authentic 0ms catch right at judgment ring when aligned inside Catch Arc
+          if (songTime >= n.time - 0.004 && songTime <= n.time + this.goodSec) {
             if (angleDiff(n.angle, this.stageAngle) <= this.catchHalfArc) {
               n.judged = true;
               n.hit = true;
               this.sound.playSfx('sliderTick', 0.8);
-              this._registerHit('PERFECT', 280, this.cx, this.cy + this.ringR, '#ffd166');
+              this._registerHit('PERFECT+', 300, this.cx, this.cy + this.ringR, '#ffd166', 'CATCH');
               continue;
             }
           }
           if (songTime > n.time + this.goodSec) {
+            n.judged = true;
+            this._registerMiss(this.cx, this.cy + this.ringR);
+          }
+          continue;
+        }
+
+        if (n.type === 'rotate') {
+          if (songTime >= n.time - 0.05 && songTime <= n.time + this.goodSec) {
+            if (this.steerVel * n.dir > 1.35) {
+              n.judged = true;
+              n.hit = true;
+              this.sound.playSfx('spinTick', 0.92);
+              this._registerHit('PERFECT+', 360, this.cx, this.cy + this.ringR, '#ffd166', 'ROTATE!');
+              continue;
+            }
+          }
+          if (songTime > n.time + this.missSec) {
             n.judged = true;
             this._registerMiss(this.cx, this.cy + this.ringR);
           }
@@ -568,6 +656,7 @@
             const curAng = lerpAngle(n.angle, n.endAngle, prog);
             if (angleDiff(curAng, this.stageAngle) <= this.catchHalfArc * 1.15) {
               n.hit = true;
+              n.releaseGrace = 0;
               if (songTime - n.lastTickTime >= 0.12) {
                 n.lastTickTime = songTime;
                 this.combo++;
@@ -577,12 +666,14 @@
                 this._spawnParticles(this.cx, this.cy + this.ringR, '#38bdf8', 3);
                 this._emitHud();
               }
+            } else if (n.hit) {
+              n.releaseGrace += dt;
             }
           } else if (songTime > n.endTime) {
             n.judged = true;
             if (n.hit) {
               this.sound.playSfx('hitPerfect', 0.75);
-              this._registerHit('PERFECT', 240, this.cx, this.cy + this.ringR, '#05d594');
+              this._registerHit('PERFECT', 240, this.cx, this.cy + this.ringR, '#05d594', '');
             } else {
               this._registerMiss(this.cx, this.cy + this.ringR);
             }
@@ -590,20 +681,10 @@
           continue;
         }
 
-        // Flick notes also respond to fast gyro twist cleanly in window
-        if (n.type === 'flick' && songTime >= n.time - 0.05 && songTime <= n.time + this.goodSec) {
-          if (Math.abs(this.steerVel) > 2.2 && angleDiff(n.angle, this.stageAngle) <= this.catchHalfArc * 1.25) {
-            n.judged = true;
-            n.hit = true;
-            this.sound.playSfx('spinTick', 0.9);
-            this._registerHit('PERFECT', 350, this.cx, this.cy + this.ringR, '#ffd166');
-            continue;
-          }
-        }
-
         if (songTime > n.time + this.missSec) {
           n.judged = true;
-          this._registerMiss(this.cx, this.cy + this.ringR);
+          const pt = this._thumbScreenPos(n.angle, 1);
+          this._registerMiss(pt.x, pt.y);
         }
       }
 
@@ -627,6 +708,8 @@
       }
 
       this.catchFlash = Math.max(0, this.catchFlash - dt * 5.2);
+      this.sideFlash[0] = Math.max(0, this.sideFlash[0] - dt * 5.2);
+      this.sideFlash[1] = Math.max(0, this.sideFlash[1] - dt * 5.2);
       this.screenShake = Math.max(0, this.screenShake - dt * 26);
 
       const ctx = this.ctx;
@@ -665,7 +748,6 @@
       ctx.fillStyle = this.feverActive ? this._bgFeverGrad : this._bgGrad;
       ctx.fillRect(0, 0, w, h);
 
-      // 3D Starfield Warp Tunnel rotating with stageAngle
       const maxDist = Math.max(w, h) * 0.65;
       const warpMult = (this.feverActive ? 2.4 : 1.0) + spec.bass * 0.9;
       for (const s of this.stars) {
@@ -686,7 +768,7 @@
       const beatPulse = Math.max(0, Math.pow(1 - (((songTime * this.bpm) / 60) % 1), 2.5));
       const outerR = this.ringR + beatPulse * 4;
 
-      // Rotating horizon spokes (moves cleanly as phone turns)
+      // Rotating horizon spokes
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.13)';
       ctx.lineWidth = 1.2;
       for (let i = 0; i < 8; i++) {
@@ -697,9 +779,34 @@
         ctx.stroke();
       }
 
+      // White Catch Lane rails inside bottom ergonomic zone
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.lineWidth = 2;
+      for (const bound of [-this.catchHalfArc, this.catchHalfArc]) {
+        const a = Math.PI * 0.5 + bound;
+        ctx.beginPath();
+        ctx.moveTo(this.cx + Math.cos(a) * 24, this.cy + Math.sin(a) * 24);
+        ctx.lineTo(this.cx + Math.cos(a) * outerR, this.cy + Math.sin(a) * outerR);
+        ctx.stroke();
+      }
+
+      // Left / Right Thumb tap zones on judgment ring
+      const zones = [
+        { s: Math.PI * 0.66, e: Math.PI * 0.92, fl: this.sideFlash[0] },
+        { s: Math.PI * 0.08, e: Math.PI * 0.34, fl: this.sideFlash[1] }
+      ];
+      for (const z of zones) {
+        ctx.strokeStyle = z.fl > 0 ? '#38bdf8' : 'rgba(56, 189, 248, 0.28)';
+        ctx.lineWidth = 8 + z.fl * 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(this.cx, this.cy, outerR, z.s, z.e);
+        ctx.stroke();
+      }
+
       // Outer Judgment Ring
-      ctx.strokeStyle = this.feverActive ? 'rgba(255, 209, 102, 0.55)' : 'rgba(255, 255, 255, 0.25)';
-      ctx.lineWidth = 3;
+      ctx.strokeStyle = this.feverActive ? 'rgba(255, 209, 102, 0.55)' : 'rgba(255, 255, 255, 0.22)';
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.arc(this.cx, this.cy, outerR, 0, Math.PI * 2);
       ctx.stroke();
@@ -710,11 +817,11 @@
       ctx.arc(this.cx, this.cy, 22 + spec.bass * 12, 0, Math.PI * 2);
       ctx.fill();
 
-      // Bottom glowing Catch Arc centered at PI/2 (bottom center)
+      // Bottom glowing Catch Arc centered at PI/2
       const arcStart = Math.PI * 0.5 - this.catchHalfArc;
       const arcEnd = Math.PI * 0.5 + this.catchHalfArc;
 
-      ctx.strokeStyle = this.feverActive ? 'rgba(255, 209, 102, 0.4)' : 'rgba(5, 213, 148, 0.34)';
+      ctx.strokeStyle = this.feverActive ? 'rgba(255, 209, 102, 0.42)' : 'rgba(5, 213, 148, 0.36)';
       ctx.lineWidth = 18 + this.catchFlash * 7;
       ctx.lineCap = 'round';
       ctx.beginPath();
@@ -746,14 +853,14 @@
             const f = s / steps;
             const p = Math.max(0.02, Math.min(1.04, headProg + (tailProg - headProg) * f));
             const a = lerpAngle(n.angle, n.endAngle, f);
-            const pt = this._noteScreenPos(a, p);
+            const pt = this._catchScreenPos(a, p);
             if (s === 0) ctx.moveTo(pt.x, pt.y);
             else ctx.lineTo(pt.x, pt.y);
           }
           ctx.stroke();
 
           if (headProg >= 0 && headProg <= 1.05) {
-            const hp = this._noteScreenPos(n.angle, headProg);
+            const hp = this._catchScreenPos(n.angle, headProg);
             ctx.fillStyle = '#ffffff';
             ctx.beginPath();
             ctx.arc(hp.x, hp.y, 11 * (0.4 + headProg * 0.7), 0, Math.PI * 2);
@@ -765,7 +872,31 @@
         const prog = 1 - (n.time - songTime) / this.approachSec;
         if (prog < 0 || prog > 1.15) continue;
 
-        const pt = this._noteScreenPos(n.angle, prog);
+        if (n.type === 'rotate') {
+          const arrowCol = n.dir > 0 ? '#f43f5e' : '#38bdf8';
+          const arcR = this.ringR + 26 + (1 - Math.min(1, prog)) * 28;
+          const baseAng = n.dir > 0 ? Math.PI * 0.12 : Math.PI * 0.88;
+          const sweep = n.dir * 0.65;
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, prog * 2);
+          ctx.strokeStyle = arrowCol;
+          ctx.lineWidth = 8;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.arc(this.cx, this.cy, arcR, Math.min(baseAng, baseAng + sweep), Math.max(baseAng, baseAng + sweep));
+          ctx.stroke();
+
+          ctx.font = '800 12px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = arrowCol;
+          ctx.fillText(n.dir > 0 ? 'PUTAR KANAN >>' : '<< PUTAR KIRI', this.cx, this.cy - this.ringR + 30);
+          ctx.restore();
+          continue;
+        }
+
+        const pt = (n.type === 'tap' || n.type === 'flick')
+          ? this._thumbScreenPos(n.angle, prog)
+          : this._catchScreenPos(n.angle, prog);
         const scale = 0.4 + Math.min(1, prog) * 0.78;
         const size = 18 * scale;
 
@@ -776,9 +907,9 @@
         if (n.type === 'catch') {
           ctx.fillStyle = '#ffd166';
           ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 2;
+          ctx.lineWidth = 2.2;
           ctx.beginPath();
-          ctx.arc(0, 0, size * 0.65, 0, Math.PI * 2);
+          ctx.arc(0, 0, size * 0.68, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
         } else if (n.type === 'flick') {
@@ -794,7 +925,6 @@
           ctx.fill();
           ctx.stroke();
         } else {
-          // Tap Arc Bar tangent to ring
           ctx.fillStyle = '#38bdf8';
           ctx.strokeStyle = '#ffffff';
           ctx.lineWidth = 2.4;
@@ -854,10 +984,15 @@
         }
         ctx.save();
         ctx.globalAlpha = Math.min(1, pop.alpha);
-        ctx.font = '800 18px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '800 17px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = pop.color;
         ctx.fillText(pop.text, pop.x, pop.y);
+        if (pop.sub) {
+          ctx.font = '800 10.5px "Plus Jakarta Sans", sans-serif';
+          ctx.fillStyle = '#e2e8f0';
+          ctx.fillText(pop.sub, pop.x, pop.y + 13);
+        }
         ctx.restore();
       }
 
@@ -886,7 +1021,6 @@
       ctx.fillStyle = this.feverActive ? '#ffd166' : '#05d594';
       ctx.fillRect(0, h - 4, w * pct, 4);
 
-      // Gyro recalibrate pill in top-right canvas area
       ctx.fillStyle = 'rgba(13, 19, 31, 0.78)';
       ctx.strokeStyle = this.gyroActive ? '#05d594' : 'rgba(255,255,255,0.2)';
       ctx.lineWidth = 1.4;
@@ -900,10 +1034,10 @@
       ctx.fillStyle = this.gyroActive ? '#05d594' : '#cbd5e1';
       ctx.fillText(this.gyroActive ? 'GYRO ON • RESET' : 'TOUCH / GYRO', w - 72, 74);
 
-      ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+      ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
       ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
       ctx.textAlign = 'left';
-      ctx.fillText('MIRINGKAN HP / GESER • TAP SAAT GARIS BIRU/MERAH', 16, h - 16);
+      ctx.fillText('TAP KIRI/KANAN • MIRINGKAN HP UTK CATCH & PANAH PUTAR', 16, h - 16);
 
       if (songTime < 0) {
         ctx.font = '800 22px "Plus Jakarta Sans", sans-serif';
@@ -917,4 +1051,3 @@
 
   global.RotaenoEngine = RotaenoEngine;
 })(window);
-
