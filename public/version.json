@@ -1,0 +1,15 @@
+{
+  "version": "1.0.0",
+  "desktop": {
+    "version": "1.0.0",
+    "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
+    "notes": "Rilis v1.0.0 AuraBeat dengan dukungan Auto-Update untuk Windows (.exe) dan Android (.apk)."
+  },
+  "android": {
+    "versionCode": 1,
+    "versionName": "1.0.0",
+    "apkUrl": "https://project-aplikasi-rythm-music.vercel.app/download/AuraBeat.apk",
+    "notes": "Rilis v1.0.0 AuraBeat Android Landscape (Muse Dash) dengan dukungan Auto-Update in-app."
+  }
+}
+

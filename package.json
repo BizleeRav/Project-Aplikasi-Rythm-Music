@@ -1,0 +1,78 @@
+{
+  "name": "aurabeat",
+  "version": "1.0.0",
+  "description": "AuraBeat - YouTube Music Powered Rhythm Game (Taiko & Muse Dash Modes)",
+  "main": "electron-main.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "electron .",
+    "dist": "electron-builder --win",
+    "build:apk": "node build-apk.js",
+    "release:bump": "node scripts/bump-version.js"
+  },
+  "author": "BizleeRav",
+  "license": "ISC",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music.git"
+  },
+  "type": "commonjs",
+  "dependencies": {
+    "@distube/ytdl-core": "^5.0.1",
+    "axios": "^1.7.9",
+    "cors": "^2.8.6",
+    "electron-updater": "^6.8.11",
+    "express": "^5.3.0",
+    "youtubei.js": "^18.2.0",
+    "yt-search": "^2.13.1"
+  },
+  "devDependencies": {
+    "electron": "^45.2.1",
+    "electron-builder": "^26.15.3"
+  },
+  "build": {
+    "appId": "com.aurabeat.rhythmgame",
+    "productName": "AuraBeat",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "BizleeRav",
+        "repo": "Project-Aplikasi-Rythm-Music",
+        "releaseType": "release"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "AuraBeat-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false
+    },
+    "files": [
+      "**/*",
+      "!**/.env*",
+      "!**/*.log",
+      "!data/**",
+      "!.git/**",
+      "!.vercel/**",
+      "!dist/**",
+      "!release/**",
+      "!android-build/**",
+      "!android-keystore/**",
+      "!scripts/**"
+    ]
+  }
+}
