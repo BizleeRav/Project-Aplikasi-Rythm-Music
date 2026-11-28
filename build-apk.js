@@ -221,24 +221,40 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public class MainActivity extends Activity {
     private static final String PREFS_NAME = "aurabeat_prefs";
     private static final String KEY_SERVER_URL = "server_url";
     private static final String DEFAULT_URL = "${DEFAULT_SERVER_URL}";
+    private static final int CHUNK_SIZE_BYTES = 524288; // 512 KB parallel chunks
 
     private WebView webView;
     private String currentUrl;
     private volatile String cachedVisitorData = null;
     private final Map<String, String[]> streamUrlCache = new HashMap<>();
+    private final ExecutorService downloadPool = Executors.newFixedThreadPool(4);
+    private final Map<String, byte[]> audioBytesCache = new LinkedHashMap<String, byte[]>(4, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+            return size() > 3;
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -246,6 +262,11 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(R.layout.activity_main);
         applyImmersiveMode();
+
+        // Pre-warm visitorData right at startup so first song skips sw.js_data latency
+        new Thread(() -> {
+            try { getVisitorData(); } catch (Throwable ignore) {}
+        }).start();
 
         currentUrl = getSavedServerUrl();
 
@@ -401,9 +422,18 @@ public class MainActivity extends Activity {
             String url = fmt.optString("url", "");
             if (!mime.startsWith("audio/") || url.isEmpty()) continue;
 
+            int itag = fmt.optInt("itag", 0);
             int br = fmt.optInt("averageBitrate", fmt.optInt("bitrate", 0));
             boolean isOpus = mime.toLowerCase().contains("webm") || mime.toLowerCase().contains("opus");
-            int score = (isOpus ? 1000000 : 0) + br;
+
+            int score;
+            if (itag == 250) score = 1000;
+            else if (itag == 249) score = 950;
+            else if (itag == 251) score = 900;
+            else if (itag == 140) score = 850;
+            else if (itag == 139) score = 800;
+            else score = (isOpus ? 500 : 100) + Math.min(br / 1000, 300);
+
             if (score > bestScore) {
                 bestScore = score;
                 bestUrl = url;
@@ -420,23 +450,150 @@ public class MainActivity extends Activity {
         return entry;
     }
 
+    private Map<String, String> buildAudioHeaders(String contentLength, String contentRange) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("Access-Control-Expose-Headers", "Content-Type, Content-Length, Content-Range, Accept-Ranges");
+        headers.put("Accept-Ranges", "bytes");
+        if (contentLength != null && !contentLength.isEmpty()) {
+            headers.put("Content-Length", contentLength);
+        }
+        if (contentRange != null && !contentRange.isEmpty()) {
+            headers.put("Content-Range", contentRange);
+        }
+        return headers;
+    }
+
+    private byte[] downloadRangeChunk(String baseUrl, long start, long end) throws Exception {
+        String sep = baseUrl.contains("?") ? "&range=" : "?range=";
+        String chunkUrl = baseUrl + sep + start + "-" + end;
+        Exception lastErr = null;
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(chunkUrl).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(12000);
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15");
+                int status = conn.getResponseCode();
+                if (status != 200 && status != 206) {
+                    throw new Exception("Chunk HTTP " + status);
+                }
+                InputStream is = conn.getInputStream();
+                ByteArrayOutputStream baos = new ByteArrayOutputStream((int) Math.max(1024L, end - start + 1L));
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    baos.write(buf, 0, n);
+                }
+                is.close();
+                return baos.toByteArray();
+            } catch (Exception e) {
+                lastErr = e;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        throw lastErr != null ? lastErr : new Exception("Chunk download failed");
+    }
+
+    private long parseLongSafe(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return -1L;
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (Exception e) {
+            return -1L;
+        }
+    }
+
     private WebResourceResponse fetchDirectYoutubeAudioResponse(String videoId, Map<String, String> reqHeaders) {
         try {
             String[] info = resolveDirectYoutubeAudio(videoId);
             if (info == null) return null;
 
-            HttpURLConnection conn = (HttpURLConnection) new URL(info[0]).openConnection();
+            String streamUrl = info[0];
+            String mime = info[1];
+            long totalLen = parseLongSafe(info[2]);
+
+            String rangeHeader = null;
+            if (reqHeaders != null) {
+                for (Map.Entry<String, String> e : reqHeaders.entrySet()) {
+                    if ("range".equalsIgnoreCase(e.getKey()) && e.getValue() != null) {
+                        rangeHeader = e.getValue().trim();
+                        break;
+                    }
+                }
+            }
+
+            // Fast partial-range response for HTML5 <audio> preview
+            if (rangeHeader != null && rangeHeader.toLowerCase().startsWith("bytes=") && totalLen > 0) {
+                String spec = rangeHeader.substring(6).trim();
+                int commaIdx = spec.indexOf(',');
+                if (commaIdx > 0) spec = spec.substring(0, commaIdx).trim();
+                String[] parts = spec.split("-", 2);
+                long start = parseLongSafe(parts[0]);
+                if (start < 0) start = 0;
+                long end = (parts.length > 1 && !parts[1].trim().isEmpty())
+                    ? parseLongSafe(parts[1])
+                    : Math.min(start + CHUNK_SIZE_BYTES - 1L, totalLen - 1L);
+                if (end < start || end >= totalLen) end = totalLen - 1L;
+                if (end - start + 1L > CHUNK_SIZE_BYTES) {
+                    end = start + CHUNK_SIZE_BYTES - 1L;
+                }
+
+                byte[] chunk = downloadRangeChunk(streamUrl, start, end);
+                String cr = "bytes " + start + "-" + (start + chunk.length - 1L) + "/" + totalLen;
+                Map<String, String> respHeaders = buildAudioHeaders(String.valueOf(chunk.length), cr);
+                return new WebResourceResponse(mime, null, 206, "Partial Content", respHeaders, new ByteArrayInputStream(chunk));
+            }
+
+            // Instant in-memory LRU hit for full track loads
+            if (rangeHeader == null) {
+                byte[] cachedBytes;
+                synchronized (audioBytesCache) {
+                    cachedBytes = audioBytesCache.get(videoId);
+                }
+                if (cachedBytes != null && cachedBytes.length > 0) {
+                    Map<String, String> respHeaders = buildAudioHeaders(String.valueOf(cachedBytes.length), null);
+                    return new WebResourceResponse(mime, null, 200, "OK", respHeaders, new ByteArrayInputStream(cachedBytes));
+                }
+            }
+
+            // Parallel 512KB ranged chunk download to bypass YouTube CDN per-connection throttling
+            if (rangeHeader == null && totalLen > 0 && totalLen <= 50L * 1024L * 1024L) {
+                int numChunks = (int) ((totalLen + CHUNK_SIZE_BYTES - 1L) / CHUNK_SIZE_BYTES);
+                List<Future<byte[]>> futures = new ArrayList<>(numChunks);
+                for (int i = 0; i < numChunks; i++) {
+                    final long s = (long) i * CHUNK_SIZE_BYTES;
+                    final long e = Math.min(s + CHUNK_SIZE_BYTES - 1L, totalLen - 1L);
+                    futures.add(downloadPool.submit(() -> downloadRangeChunk(streamUrl, s, e)));
+                }
+
+                ByteArrayOutputStream assembled = new ByteArrayOutputStream((int) totalLen);
+                for (Future<byte[]> f : futures) {
+                    byte[] part = f.get();
+                    assembled.write(part);
+                }
+                byte[] fullBytes = assembled.toByteArray();
+                if (fullBytes.length > 0) {
+                    synchronized (audioBytesCache) {
+                        audioBytesCache.put(videoId, fullBytes);
+                    }
+                    Map<String, String> respHeaders = buildAudioHeaders(String.valueOf(fullBytes.length), null);
+                    return new WebResourceResponse(mime, null, 200, "OK", respHeaders, new ByteArrayInputStream(fullBytes));
+                }
+            }
+
+            // Fallback streaming GET if contentLength is unavailable or custom fallback needed
+            HttpURLConnection conn = (HttpURLConnection) new URL(streamUrl).openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(20000);
             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15");
-            if (reqHeaders != null) {
-                for (Map.Entry<String, String> e : reqHeaders.entrySet()) {
-                    if ("range".equalsIgnoreCase(e.getKey()) && e.getValue() != null) {
-                        conn.setRequestProperty("Range", e.getValue());
-                        break;
-                    }
-                }
+            if (rangeHeader != null) {
+                conn.setRequestProperty("Range", rangeHeader);
             }
 
             int status = conn.getResponseCode();
@@ -447,22 +604,17 @@ public class MainActivity extends Activity {
             }
 
             String ct = conn.getContentType();
-            String mime = (ct != null && ct.startsWith("audio/"))
+            String respMime = (ct != null && ct.startsWith("audio/"))
                 ? (ct.contains(";") ? ct.substring(0, ct.indexOf(';')).trim() : ct)
-                : info[1];
+                : mime;
 
-            Map<String, String> respHeaders = new HashMap<>();
-            respHeaders.put("Access-Control-Allow-Origin", "*");
-            respHeaders.put("Access-Control-Expose-Headers", "Content-Type, Content-Length, Content-Range, Accept-Ranges");
-            respHeaders.put("Accept-Ranges", "bytes");
             String cl = conn.getHeaderField("Content-Length");
-            if (cl != null && !cl.isEmpty()) respHeaders.put("Content-Length", cl);
-            else if (info[2] != null && !info[2].isEmpty()) respHeaders.put("Content-Length", info[2]);
-            String cr = conn.getHeaderField("Content-Range");
-            if (cr != null && !cr.isEmpty()) respHeaders.put("Content-Range", cr);
-
+            if ((cl == null || cl.isEmpty()) && info[2] != null && !info[2].isEmpty()) {
+                cl = info[2];
+            }
+            Map<String, String> respHeaders = buildAudioHeaders(cl, conn.getHeaderField("Content-Range"));
             String reason = status == 206 ? "Partial Content" : "OK";
-            return new WebResourceResponse(mime, null, status, reason, respHeaders, conn.getInputStream());
+            return new WebResourceResponse(respMime, null, status, reason, respHeaders, conn.getInputStream());
         } catch (Throwable e) {
             synchronized (streamUrlCache) { streamUrlCache.remove(videoId); }
             return null;
@@ -617,6 +769,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        downloadPool.shutdownNow();
         if (webView != null) webView.destroy();
         super.onDestroy();
     }

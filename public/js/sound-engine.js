@@ -503,40 +503,131 @@
       } catch (e) {}
     }
 
+    async _openAudioDb() {
+      if (typeof indexedDB === 'undefined') return null;
+      return new Promise((resolve) => {
+        try {
+          const req = indexedDB.open('aurabeat_audio_db', 1);
+          req.onupgradeneeded = (e) => {
+            const db = e.target.result;
+            if (!db.objectStoreNames.contains('tracks')) {
+              db.createObjectStore('tracks', { keyPath: 'id' });
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        } catch (e) {
+          resolve(null);
+        }
+      });
+    }
+
+    async _getCachedAudioBytes(trackKey) {
+      try {
+        const db = await this._openAudioDb();
+        if (!db) return null;
+        return await new Promise((resolve) => {
+          try {
+            const tx = db.transaction('tracks', 'readonly');
+            const req = tx.objectStore('tracks').get(trackKey);
+            req.onsuccess = () => {
+              const row = req.result;
+              resolve(row && row.buffer ? row.buffer : null);
+            };
+            req.onerror = () => resolve(null);
+          } catch (e) {
+            resolve(null);
+          }
+        });
+      } catch (e) {
+        return null;
+      }
+    }
+
+    async _putCachedAudioBytes(trackKey, arrayBuffer) {
+      try {
+        if (!arrayBuffer || arrayBuffer.byteLength < 1024) return;
+        const db = await this._openAudioDb();
+        if (!db) return;
+        await new Promise((resolve) => {
+          try {
+            const tx = db.transaction('tracks', 'readwrite');
+            const store = tx.objectStore('tracks');
+            store.put({ id: trackKey, buffer: arrayBuffer, ts: Date.now() });
+            const allReq = store.getAll();
+            allReq.onsuccess = () => {
+              const rows = Array.isArray(allReq.result) ? allReq.result : [];
+              if (rows.length > 10) {
+                rows.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+                const excess = rows.length - 10;
+                for (let i = 0; i < excess; i++) {
+                  if (rows[i] && rows[i].id && rows[i].id !== trackKey) {
+                    store.delete(rows[i].id);
+                  }
+                }
+              }
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          } catch (e) {
+            resolve();
+          }
+        });
+      } catch (e) {}
+    }
+
+    _extractTrackCacheKey(url) {
+      try {
+        const parsed = new URL(url, global.location ? global.location.href : 'http://localhost');
+        return parsed.searchParams.get('id') || url;
+      } catch (e) {
+        return url;
+      }
+    }
+
     async loadFromUrl(url, onProgress) {
       await this.initContext();
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: Gagal mengunduh audio`);
-      }
+      const trackKey = this._extractTrackCacheKey(url);
+      let arrayBuffer = await this._getCachedAudioBytes(trackKey);
 
-      const contentLength = Number(response.headers.get('Content-Length')) || 0;
-      let arrayBuffer;
-
-      if (response.body && typeof response.body.getReader === 'function') {
-        const reader = response.body.getReader();
-        const chunks = [];
-        let received = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          chunks.push(value);
-          received += value.byteLength;
-          if (onProgress) {
-            const pct = contentLength > 0 ? Math.min(95, Math.round((received / contentLength) * 95)) : null;
-            onProgress(received, contentLength, pct);
-          }
-        }
-        const totalBytes = chunks.reduce((acc, c) => acc + c.byteLength, 0);
-        const merged = new Uint8Array(totalBytes);
-        let offset = 0;
-        for (const c of chunks) {
-          merged.set(c, offset);
-          offset += c.byteLength;
-        }
-        arrayBuffer = merged.buffer;
+      if (arrayBuffer) {
+        if (onProgress) onProgress(arrayBuffer.byteLength, arrayBuffer.byteLength, 96);
       } else {
-        arrayBuffer = await response.arrayBuffer();
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: Gagal mengunduh audio`);
+        }
+
+        const contentLength = Number(response.headers.get('Content-Length')) || 0;
+
+        if (response.body && typeof response.body.getReader === 'function') {
+          const reader = response.body.getReader();
+          const chunks = [];
+          let received = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            received += value.byteLength;
+            if (onProgress) {
+              const pct = contentLength > 0 ? Math.min(95, Math.round((received / contentLength) * 95)) : null;
+              onProgress(received, contentLength, pct);
+            }
+          }
+          const totalBytes = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+          const merged = new Uint8Array(totalBytes);
+          let offset = 0;
+          for (const c of chunks) {
+            merged.set(c, offset);
+            offset += c.byteLength;
+          }
+          arrayBuffer = merged.buffer;
+        } else {
+          arrayBuffer = await response.arrayBuffer();
+        }
+
+        // Persist in IndexedDB before decodeAudioData detaches the ArrayBuffer
+        await this._putCachedAudioBytes(trackKey, arrayBuffer);
       }
 
       if (onProgress) onProgress(arrayBuffer.byteLength, arrayBuffer.byteLength, 98);
