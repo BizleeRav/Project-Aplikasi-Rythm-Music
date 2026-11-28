@@ -43,11 +43,33 @@ fs.mkdirSync(path.join(BUILD_DIR, 'res', 'mipmap-xxhdpi'), { recursive: true });
 fs.mkdirSync(path.join(BUILD_DIR, 'src', 'com', 'aurabeat', 'rhythmgame'), { recursive: true });
 fs.mkdirSync(path.join(BUILD_DIR, 'bin'), { recursive: true });
 fs.mkdirSync(path.join(BUILD_DIR, 'gen'), { recursive: true });
+fs.mkdirSync(path.join(BUILD_DIR, 'assets', 'www'), { recursive: true });
 
-// 1. Copy app icon
+function copyAssetDir(srcDir, dstDir) {
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) copyAssetDir(srcPath, dstPath);
+    else fs.copyFileSync(srcPath, dstPath);
+  }
+}
+
+// 1. Copy app icon + bundled web assets (exclude public/download to avoid embedding APK inside itself)
 const iconSrc = path.join(PROJECT_ROOT, 'public', 'icons', 'icon.png');
 if (fs.existsSync(iconSrc)) {
   fs.copyFileSync(iconSrc, path.join(BUILD_DIR, 'res', 'mipmap-xxhdpi', 'ic_launcher.png'));
+}
+
+const publicDir = path.join(PROJECT_ROOT, 'public');
+const wwwDir = path.join(BUILD_DIR, 'assets', 'www');
+for (const fileName of ['index.html', 'version.json']) {
+  const fSrc = path.join(publicDir, fileName);
+  if (fs.existsSync(fSrc)) fs.copyFileSync(fSrc, path.join(wwwDir, fileName));
+}
+for (const dirName of ['css', 'js', 'icons']) {
+  copyAssetDir(path.join(publicDir, dirName), path.join(wwwDir, dirName));
 }
 
 // 2. strings.xml
@@ -298,6 +320,12 @@ public class MainActivity extends Activity {
         currentUrl = getSavedServerUrl();
 
         webView = findViewById(R.id.webview);
+        SharedPreferences verPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        int savedCode = verPrefs.getInt("last_ver_code", 0);
+        if (savedCode != LOCAL_VERSION_CODE) {
+            webView.clearCache(true);
+            verPrefs.edit().putInt("last_ver_code", LOCAL_VERSION_CODE).apply();
+        }
         webView.setBackgroundColor(Color.parseColor("#080714"));
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -315,14 +343,16 @@ public class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 try {
-                    if (request != null && request.getUrl() != null &&
-                        "GET".equalsIgnoreCase(request.getMethod()) &&
-                        "/api/stream-audio".equals(request.getUrl().getPath())) {
-                        String videoId = request.getUrl().getQueryParameter("id");
-                        if (videoId != null && !videoId.trim().isEmpty()) {
-                            WebResourceResponse direct = fetchDirectYoutubeAudioResponse(videoId.trim(), request.getRequestHeaders());
-                            if (direct != null) return direct;
+                    if (request != null && request.getUrl() != null && "GET".equalsIgnoreCase(request.getMethod())) {
+                        if ("/api/stream-audio".equals(request.getUrl().getPath())) {
+                            String videoId = request.getUrl().getQueryParameter("id");
+                            if (videoId != null && !videoId.trim().isEmpty()) {
+                                WebResourceResponse direct = fetchDirectYoutubeAudioResponse(videoId.trim(), request.getRequestHeaders());
+                                if (direct != null) return direct;
+                            }
                         }
+                        WebResourceResponse bundled = serveBundledAsset(request.getUrl());
+                        if (bundled != null) return bundled;
                     }
                 } catch (Throwable ignore) {}
                 return super.shouldInterceptRequest(view, request);
@@ -337,6 +367,61 @@ public class MainActivity extends Activity {
         });
 
         webView.loadUrl(currentUrl);
+    }
+
+    private WebResourceResponse serveBundledAsset(Uri uri) {
+        try {
+            if (uri == null || currentUrl == null) return null;
+            Uri baseUri = Uri.parse(currentUrl);
+            String targetHost = baseUri.getHost();
+            String reqHost = uri.getHost();
+            if (targetHost == null || reqHost == null || !targetHost.equalsIgnoreCase(reqHost)) {
+                return null;
+            }
+
+            String relPath = uri.getPath();
+            if (relPath == null || relPath.isEmpty() || "/".equals(relPath)) {
+                relPath = "index.html";
+            } else if (relPath.startsWith("/")) {
+                relPath = relPath.substring(1);
+            }
+
+            if (relPath.isEmpty() || relPath.contains("..") ||
+                relPath.startsWith("api/") || relPath.startsWith("download/")) {
+                return null;
+            }
+
+            InputStream is = getAssets().open("www/" + relPath);
+            String lower = relPath.toLowerCase();
+            String mime = "application/octet-stream";
+            String enc = null;
+            if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+                mime = "text/html"; enc = "UTF-8";
+            } else if (lower.endsWith(".css")) {
+                mime = "text/css"; enc = "UTF-8";
+            } else if (lower.endsWith(".js") || lower.endsWith(".mjs")) {
+                mime = "application/javascript"; enc = "UTF-8";
+            } else if (lower.endsWith(".json")) {
+                mime = "application/json"; enc = "UTF-8";
+            } else if (lower.endsWith(".svg")) {
+                mime = "image/svg+xml"; enc = "UTF-8";
+            } else if (lower.endsWith(".png")) {
+                mime = "image/png";
+            } else if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
+                mime = "image/jpeg";
+            } else if (lower.endsWith(".webp")) {
+                mime = "image/webp";
+            } else if (lower.endsWith(".ico")) {
+                mime = "image/x-icon";
+            }
+
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-store");
+            headers.put("Access-Control-Allow-Origin", "*");
+            return new WebResourceResponse(mime, enc, 200, "OK", headers, is);
+        } catch (Throwable ignore) {
+            return null;
+        }
     }
 
     private String readAll(InputStream is) throws Exception {
@@ -965,9 +1050,11 @@ try {
     .join(' ');
   execSync(`"${D8}" --min-api 24 --output "${path.join(BUILD_DIR, 'bin')}" --lib "${PLATFORM_JAR}" ${classFiles}`, { stdio: 'inherit' });
 
-  console.log('📁 [5/6] Memasukkan classes.dex ke dalam APK...');
+  console.log('📁 [5/6] Memasukkan classes.dex & web assets ke dalam APK...');
   process.chdir(path.join(BUILD_DIR, 'bin'));
   execSync(`"${JAR}" -uf "${path.join(BUILD_DIR, 'initial.apk')}" classes.dex`, { stdio: 'inherit' });
+  process.chdir(BUILD_DIR);
+  execSync(`"${JAR}" -uf "${path.join(BUILD_DIR, 'initial.apk')}" assets`, { stdio: 'inherit' });
   process.chdir(PROJECT_ROOT);
 
   console.log('🔐 [6/6] Zipalign & Menandatangani APK...');
