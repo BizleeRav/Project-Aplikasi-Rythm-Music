@@ -153,6 +153,16 @@ public class AuraBeatBridge {
     }
 
     @JavascriptInterface
+    public boolean hasNativeAutoUpdater() {
+        return true;
+    }
+
+    @JavascriptInterface
+    public void checkNativeUpdate() {
+        activity.checkNativeUpdate(true);
+    }
+
+    @JavascriptInterface
     public String getServerUrl() {
         return activity.getSavedServerUrl();
     }
@@ -192,12 +202,14 @@ public class AuraBeatBridge {
 fs.writeFileSync(path.join(BUILD_DIR, 'src', 'com', 'aurabeat', 'rhythmgame', 'MainActivity.java'), `package com.aurabeat.rhythmgame;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -223,6 +235,7 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -242,11 +255,17 @@ public class MainActivity extends Activity {
     private static final String PREFS_NAME = "aurabeat_prefs";
     private static final String KEY_SERVER_URL = "server_url";
     private static final String DEFAULT_URL = "${DEFAULT_SERVER_URL}";
+    private static final int LOCAL_VERSION_CODE = ${APP_VERSION_CODE};
+    private static final String LOCAL_VERSION_NAME = "${APP_VERSION_NAME}";
+    private static final String GITHUB_VERSION_URL = "https://raw.githubusercontent.com/BizleeRav/Project-Aplikasi-Rythm-Music/main/public/version.json";
+    private static final String GITHUB_RELEASE_API_URL = "https://api.github.com/repos/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest";
+    private static final String GITHUB_RELEASE_APK_URL = "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk";
     private static final int CHUNK_SIZE_BYTES = 524288; // 512 KB parallel chunks
 
     private WebView webView;
     private String currentUrl;
     private volatile String cachedVisitorData = null;
+    private volatile boolean updateDialogShown = false;
     private final Map<String, String[]> streamUrlCache = new HashMap<>();
     private final ExecutorService downloadPool = Executors.newFixedThreadPool(4);
     private final Map<String, byte[]> audioBytesCache = new LinkedHashMap<String, byte[]>(4, 0.75f, true) {
@@ -266,6 +285,14 @@ public class MainActivity extends Activity {
         // Pre-warm visitorData right at startup so first song skips sw.js_data latency
         new Thread(() -> {
             try { getVisitorData(); } catch (Throwable ignore) {}
+        }).start();
+
+        // Check GitHub Releases natively so mobile auto-update works independently of Vercel
+        new Thread(() -> {
+            try {
+                Thread.sleep(1500);
+                checkNativeUpdate(false);
+            } catch (Throwable ignore) {}
         }).start();
 
         currentUrl = getSavedServerUrl();
@@ -659,6 +686,126 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean isNewerSemver(String remote, String local) {
+        try {
+            String rClean = (remote == null ? "" : remote.trim()).replaceFirst("^[vV]", "");
+            String lClean = (local == null ? "" : local.trim()).replaceFirst("^[vV]", "");
+            if (rClean.isEmpty() || lClean.isEmpty()) return false;
+            String[] rp = rClean.split("[.]");
+            String[] lp = lClean.split("[.]");
+            int len = Math.max(rp.length, lp.length);
+            for (int i = 0; i < len; i++) {
+                int rv = i < rp.length ? Integer.parseInt(rp[i].replaceAll("[^0-9]", "0")) : 0;
+                int lv = i < lp.length ? Integer.parseInt(lp[i].replaceAll("[^0-9]", "0")) : 0;
+                if (rv > lv) return true;
+                if (rv < lv) return false;
+            }
+        } catch (Throwable ignore) {}
+        return false;
+    }
+
+    public void checkNativeUpdate(final boolean manual) {
+        new Thread(() -> {
+            int remoteCode = 0;
+            String remoteName = "";
+            String notes = "";
+            String apkUrl = GITHUB_RELEASE_APK_URL;
+            boolean fetched = false;
+
+            // Primary: raw version.json from GitHub main
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(GITHUB_VERSION_URL + "?t=" + System.currentTimeMillis()).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setRequestProperty("User-Agent", "AuraBeat-Android");
+                if (conn.getResponseCode() == 200) {
+                    JSONObject root = new JSONObject(readAll(conn.getInputStream()));
+                    JSONObject androidInfo = root.optJSONObject("android");
+                    if (androidInfo != null) {
+                        remoteCode = androidInfo.optInt("versionCode", 0);
+                        remoteName = androidInfo.optString("versionName", root.optString("version", ""));
+                        notes = androidInfo.optString("notes", "");
+                        String u = androidInfo.optString("apkUrl", "");
+                        if (u != null && u.startsWith("http")) apkUrl = u;
+                        fetched = true;
+                    }
+                }
+            } catch (Throwable ignore) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+
+            // Fallback: GitHub Releases latest API
+            if (!fetched) {
+                HttpURLConnection ghConn = null;
+                try {
+                    ghConn = (HttpURLConnection) new URL(GITHUB_RELEASE_API_URL).openConnection();
+                    ghConn.setRequestMethod("GET");
+                    ghConn.setConnectTimeout(8000);
+                    ghConn.setReadTimeout(8000);
+                    ghConn.setRequestProperty("User-Agent", "AuraBeat-Android");
+                    ghConn.setRequestProperty("Accept", "application/vnd.github+json");
+                    if (ghConn.getResponseCode() == 200) {
+                        JSONObject rel = new JSONObject(readAll(ghConn.getInputStream()));
+                        remoteName = rel.optString("tag_name", "").replaceFirst("^[vV]", "");
+                        notes = rel.optString("body", "");
+                        JSONArray assets = rel.optJSONArray("assets");
+                        if (assets != null) {
+                            for (int i = 0; i < assets.length(); i++) {
+                                JSONObject a = assets.optJSONObject(i);
+                                if (a != null && "AuraBeat.apk".equalsIgnoreCase(a.optString("name", ""))) {
+                                    String dl = a.optString("browser_download_url", "");
+                                    if (!dl.isEmpty()) apkUrl = dl;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!remoteName.isEmpty()) fetched = true;
+                    }
+                } catch (Throwable ignore) {
+                } finally {
+                    if (ghConn != null) ghConn.disconnect();
+                }
+            }
+
+            if (!fetched) {
+                if (manual) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Gagal memeriksa update. Cek koneksi internet.", Toast.LENGTH_SHORT).show());
+                }
+                return;
+            }
+
+            final boolean hasUpdate = (remoteCode > LOCAL_VERSION_CODE) || isNewerSemver(remoteName, LOCAL_VERSION_NAME);
+            if (!hasUpdate) {
+                if (manual) {
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "AuraBeat sudah versi terbaru (v" + LOCAL_VERSION_NAME + ")", Toast.LENGTH_SHORT).show());
+                }
+                return;
+            }
+
+            if (!manual && updateDialogShown) return;
+            updateDialogShown = true;
+
+            final String finalVer = remoteName.isEmpty() ? String.valueOf(remoteCode) : remoteName;
+            final String finalNotes = (notes != null && !notes.trim().isEmpty())
+                ? notes.trim()
+                : "Pembaruan performa dan fitur terbaru AuraBeat siap dipasang.";
+            final String finalApkUrl = apkUrl;
+
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                new AlertDialog.Builder(MainActivity.this, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Update AuraBeat v" + finalVer + " Tersedia")
+                    .setMessage(finalNotes + "\\n\\nVersi terpasang: v" + LOCAL_VERSION_NAME)
+                    .setPositiveButton("Unduh & Pasang", (d, w) -> downloadAndInstallUpdate(finalApkUrl))
+                    .setNegativeButton("Nanti", null)
+                    .show();
+            });
+        }).start();
+    }
+
     public void downloadAndInstallUpdate(final String apkUrl) {
         runOnUiThread(() -> {
             try {
@@ -668,6 +815,11 @@ public class MainActivity extends Activity {
                     openExternalBrowser(apkUrl);
                     return;
                 }
+                try {
+                    File staleApk = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "AuraBeat.apk");
+                    if (staleApk.exists()) staleApk.delete();
+                } catch (Throwable ignore) {}
+
                 Uri uri = Uri.parse(apkUrl);
                 DownloadManager.Request request = new DownloadManager.Request(uri);
                 request.setTitle("AuraBeat Update");
@@ -685,7 +837,20 @@ public class MainActivity extends Activity {
                             long completedId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
                             if (completedId != -1L && completedId != downloadId) return;
                             unregisterReceiver(this);
-                            Uri fileUri = dm.getUriForDownloadedFile(downloadId);
+
+                            boolean dlOk = false;
+                            Cursor c = dm.query(new DownloadManager.Query().setFilterById(downloadId));
+                            if (c != null) {
+                                if (c.moveToFirst()) {
+                                    int statusIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                                    if (statusIdx >= 0 && c.getInt(statusIdx) == DownloadManager.STATUS_SUCCESSFUL) {
+                                        dlOk = true;
+                                    }
+                                }
+                                c.close();
+                            }
+
+                            Uri fileUri = dlOk ? dm.getUriForDownloadedFile(downloadId) : null;
                             if (fileUri != null) {
                                 Intent installIntent = new Intent(Intent.ACTION_VIEW);
                                 installIntent.setDataAndType(fileUri, "application/vnd.android.package-archive");

@@ -34,6 +34,7 @@ jobs:
             release/AuraBeat-Setup-*.exe
             release/AuraBeat-Setup-*.exe.blockmap
             release/latest.yml
+            public/download/AuraBeat.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

@@ -833,6 +833,8 @@
   }
 
   // ---- Auto-Update (Electron Desktop & Android APK) ----
+  const GITHUB_RAW_VERSION_URL = 'https://raw.githubusercontent.com/BizleeRav/Project-Aplikasi-Rythm-Music/main/public/version.json';
+  const GITHUB_RELEASE_APK_URL = 'https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk';
   let pendingAndroidApkUrl = null;
   let desktopUpdateReady = false;
 
@@ -870,21 +872,26 @@
   }
 
   function resolveAndroidApkUrl(serverApkUrl) {
-    const base = getApiBase() || (window.location.origin && window.location.origin.startsWith('http') ? window.location.origin : '');
-    if (base && !base.includes('localhost') && !base.includes('127.0.0.1')) {
-      return `${base}/download/AuraBeat.apk`;
-    }
     if (serverApkUrl && /^https?:\/\//i.test(serverApkUrl)) return serverApkUrl;
-    return base ? `${base}/download/AuraBeat.apk` : '/download/AuraBeat.apk';
+    return GITHUB_RELEASE_APK_URL;
   }
 
   async function checkAndroidUpdate(manual = false) {
     const statusEl = document.getElementById('update-status-text');
     if (manual && statusEl) statusEl.textContent = 'Memeriksa pembaruan APK...';
     try {
-      const res = await fetch(`${getApiBase()}/api/app-version?_t=${Date.now()}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      let data = null;
+      try {
+        const ghRes = await fetch(`${GITHUB_RAW_VERSION_URL}?_t=${Date.now()}`, { cache: 'no-store' });
+        if (ghRes.ok) data = await ghRes.json();
+      } catch (e) {}
+
+      if (!data) {
+        const res = await fetch(`${getApiBase()}/api/app-version?_t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        data = await res.json();
+      }
+
       const androidInfo = data?.android || {};
       const remoteCode = Number(androidInfo.versionCode) || 1;
       const remoteName = androidInfo.versionName || data.version || '1.0.0';
@@ -893,19 +900,23 @@
       if (remoteCode > localCode) {
         pendingAndroidApkUrl = resolveAndroidApkUrl(androidInfo.apkUrl);
         if (statusEl) statusEl.textContent = `Versi baru v${remoteName} tersedia!`;
-        showUpdateBanner({
-          title: `Update APK v${remoteName} Tersedia`,
-          desc: androidInfo.notes || 'Ketuk untuk mengunduh & memasang versi terbaru AuraBeat.',
-          actionLabel: 'Unduh & Pasang',
-          onAction: () => {
-            if (global.AuraBeatAndroid && typeof global.AuraBeatAndroid.downloadAndInstallUpdate === 'function') {
-              global.AuraBeatAndroid.downloadAndInstallUpdate(pendingAndroidApkUrl);
-              showToast('Mengunduh APK pembaruan...');
-            } else {
-              window.open(pendingAndroidApkUrl, '_blank');
+        const hasNativeUpdater = typeof global.AuraBeatAndroid?.hasNativeAutoUpdater === 'function' &&
+          global.AuraBeatAndroid.hasNativeAutoUpdater();
+        if (manual || !hasNativeUpdater) {
+          showUpdateBanner({
+            title: `Update APK v${remoteName} Tersedia`,
+            desc: androidInfo.notes || 'Ketuk untuk mengunduh & memasang versi terbaru AuraBeat.',
+            actionLabel: 'Unduh & Pasang',
+            onAction: () => {
+              if (global.AuraBeatAndroid && typeof global.AuraBeatAndroid.downloadAndInstallUpdate === 'function') {
+                global.AuraBeatAndroid.downloadAndInstallUpdate(pendingAndroidApkUrl);
+                showToast('Mengunduh APK pembaruan...');
+              } else {
+                window.open(pendingAndroidApkUrl, '_blank');
+              }
             }
-          }
-        });
+          });
+        }
       } else {
         if (statusEl) statusEl.textContent = `Sudah versi terbaru (v${remoteName})`;
         if (manual) showToast('APK sudah menggunakan versi terbaru.');

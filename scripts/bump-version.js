@@ -27,6 +27,7 @@ if (notes) ver.desktop.notes = notes;
 ver.android = ver.android || {};
 ver.android.versionCode = (Number(ver.android.versionCode) || 1) + 1;
 ver.android.versionName = newVersion;
+ver.android.apkUrl = 'https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk';
 if (notes) ver.android.notes = notes;
 
 fs.writeFileSync(verPath, JSON.stringify(ver, null, 2) + '\n', 'utf8');

@@ -1,14 +1,14 @@
 {
-  "version": "1.3.2",
+  "version": "1.3.3",
   "desktop": {
-    "version": "1.3.2",
+    "version": "1.3.3",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "AuraBeat v1.3.2: Percepatan loading audio HP via Parallel Range Download, itag 250 Opus, pre-warm visitorData & IndexedDB audio cache."
+    "notes": "AuraBeat v1.3.3: Auto-update HP native langsung dari GitHub Releases (tidak tergantung Vercel) & upload APK otomatis di GitHub Releases."
   },
   "android": {
-    "versionCode": 6,
-    "versionName": "1.3.2",
-    "apkUrl": "https://rythm-music-app.vercel.app/download/AuraBeat.apk",
-    "notes": "AuraBeat v1.3.2: Percepatan loading audio HP via Parallel Range Download, itag 250 Opus, pre-warm visitorData & IndexedDB audio cache."
+    "versionCode": 7,
+    "versionName": "1.3.3",
+    "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
+    "notes": "AuraBeat v1.3.3: Auto-update HP native langsung dari GitHub Releases (tidak tergantung Vercel) & upload APK otomatis di GitHub Releases."
   }
 }
