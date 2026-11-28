@@ -1,14 +1,14 @@
 {
-  "version": "1.3.0",
+  "version": "1.3.1",
   "desktop": {
-    "version": "1.3.0",
+    "version": "1.3.1",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "AuraBeat v1.3.0: Aurora Overdrive x2, Radial Starfield & Beat Pulses, Aim-Lock Glint, Combo Milestones, HUD Animations & Ribbon Flow yang lebih dinamis."
+    "notes": "AuraBeat v1.3.1: Terhubung ke rythm-music-app.vercel.app & native on-device YouTube audio streaming di Android APK (bebas blokir datacenter Vercel)."
   },
   "android": {
-    "versionCode": 4,
-    "versionName": "1.3.0",
-    "apkUrl": "https://project-aplikasi-rythm-music.vercel.app/download/AuraBeat.apk",
-    "notes": "AuraBeat v1.3.0: Aurora Overdrive x2, Radial Starfield & Beat Pulses, Aim-Lock Glint, Combo Milestones, HUD Animations & Ribbon Flow yang lebih dinamis."
+    "versionCode": 5,
+    "versionName": "1.3.1",
+    "apkUrl": "https://rythm-music-app.vercel.app/download/AuraBeat.apk",
+    "notes": "AuraBeat v1.3.1: Terhubung ke rythm-music-app.vercel.app & native on-device YouTube audio streaming di Android APK (bebas blokir datacenter Vercel)."
   }
 }

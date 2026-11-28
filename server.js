@@ -60,11 +60,16 @@ function getPrimaryIp() {
 }
 
 // ---- Health & Network Endpoints ----
+let pkgVersion = '1.3.1';
+try {
+  pkgVersion = require('./package.json').version || pkgVersion;
+} catch (e) {}
+
 app.get('/api/health', (req, res) => {
   res.json({
     success: true,
     app: 'AuraBeat',
-    version: '1.0.0',
+    version: pkgVersion,
     serverless: IS_SERVERLESS
   });
 });
@@ -613,9 +618,9 @@ app.get('/api/app-version', (req, res) => {
       githubRepo: 'https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music'
     },
     android: {
-      versionCode: 1,
-      versionName: '1.0.0',
-      apkUrl: 'https://project-aplikasi-rythm-music.vercel.app/download/AuraBeat.apk'
+      versionCode: 5,
+      versionName: pkgVersion,
+      apkUrl: 'https://rythm-music-app.vercel.app/download/AuraBeat.apk'
     }
   });
 });

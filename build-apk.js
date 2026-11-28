@@ -14,7 +14,7 @@ try {
   }
 } catch (e) {}
 
-const DEFAULT_SERVER_URL = process.env.AURABEAT_VERCEL_URL || 'https://project-aplikasi-rythm-music.vercel.app';
+const DEFAULT_SERVER_URL = process.env.AURABEAT_VERCEL_URL || 'https://rythm-music-app.vercel.app';
 
 const BUILD_DIR = path.join(PROJECT_ROOT, 'android-build');
 const SDK_DIR = 'C:\\Users\\Devod\\AppData\\Local\\Android\\Sdk';
@@ -211,10 +211,24 @@ import android.view.WindowManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 
 public class MainActivity extends Activity {
     private static final String PREFS_NAME = "aurabeat_prefs";
@@ -223,6 +237,8 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private String currentUrl;
+    private volatile String cachedVisitorData = null;
+    private final Map<String, String[]> streamUrlCache = new HashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -249,6 +265,22 @@ public class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient());
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                try {
+                    if (request != null && request.getUrl() != null &&
+                        "GET".equalsIgnoreCase(request.getMethod()) &&
+                        "/api/stream-audio".equals(request.getUrl().getPath())) {
+                        String videoId = request.getUrl().getQueryParameter("id");
+                        if (videoId != null && !videoId.trim().isEmpty()) {
+                            WebResourceResponse direct = fetchDirectYoutubeAudioResponse(videoId.trim(), request.getRequestHeaders());
+                            if (direct != null) return direct;
+                        }
+                    }
+                } catch (Throwable ignore) {}
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
                     showOfflineConfigPage();
@@ -259,11 +291,194 @@ public class MainActivity extends Activity {
         webView.loadUrl(currentUrl);
     }
 
+    private String readAll(InputStream is) throws Exception {
+        BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        char[] buf = new char[4096];
+        int n;
+        while ((n = br.read(buf)) != -1) {
+            sb.append(buf, 0, n);
+        }
+        br.close();
+        return sb.toString();
+    }
+
+    private String getVisitorData() throws Exception {
+        if (cachedVisitorData != null && !cachedVisitorData.isEmpty()) {
+            return cachedVisitorData;
+        }
+        HttpURLConnection conn = (HttpURLConnection) new URL("https://www.youtube.com/sw.js_data").openConnection();
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(8000);
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36");
+        String body = readAll(conn.getInputStream());
+        conn.disconnect();
+        int idx = body.indexOf('[');
+        if (idx > 0) body = body.substring(idx);
+        JSONArray arr = new JSONArray(body);
+        String vd = arr.getJSONArray(0).getJSONArray(2).getJSONArray(0).getJSONArray(0).getString(13);
+        if (vd != null && !vd.isEmpty()) {
+            cachedVisitorData = vd;
+        }
+        return cachedVisitorData;
+    }
+
+    private String[] resolveDirectYoutubeAudio(String videoId) throws Exception {
+        synchronized (streamUrlCache) {
+            String[] cached = streamUrlCache.get(videoId);
+            if (cached != null) {
+                long exp = Long.parseLong(cached[3]);
+                if (System.currentTimeMillis() < exp) return cached;
+                streamUrlCache.remove(videoId);
+            }
+        }
+
+        String vd = getVisitorData();
+        if (vd == null || vd.isEmpty()) return null;
+
+        JSONObject client = new JSONObject();
+        client.put("clientName", "VISIONOS");
+        client.put("clientVersion", "1.02");
+        client.put("deviceMake", "Apple");
+        client.put("deviceModel", "RealityDevice17,1");
+        client.put("osName", "visionOS");
+        client.put("osVersion", "26.5.23O471");
+        client.put("hl", "en");
+        client.put("gl", "ID");
+        client.put("visitorData", vd);
+
+        JSONObject ctx = new JSONObject();
+        ctx.put("client", client);
+
+        JSONObject payload = new JSONObject();
+        payload.put("videoId", videoId);
+        payload.put("contentCheckOk", true);
+        payload.put("racyCheckOk", true);
+        payload.put("context", ctx);
+
+        HttpURLConnection conn = (HttpURLConnection) new URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").openConnection();
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setConnectTimeout(9000);
+        conn.setReadTimeout(9000);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15");
+        conn.setRequestProperty("X-YouTube-Client-Name", "101");
+        conn.setRequestProperty("X-YouTube-Client-Version", "1.02");
+        conn.setRequestProperty("X-Goog-Visitor-Id", vd);
+        conn.setRequestProperty("Origin", "https://www.youtube.com");
+
+        byte[] outBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+        OutputStream os = conn.getOutputStream();
+        os.write(outBytes);
+        os.flush();
+        os.close();
+
+        if (conn.getResponseCode() != 200) {
+            cachedVisitorData = null;
+            conn.disconnect();
+            return null;
+        }
+        String respText = readAll(conn.getInputStream());
+        conn.disconnect();
+
+        JSONObject json = new JSONObject(respText);
+        JSONObject sd = json.optJSONObject("streamingData");
+        if (sd == null) return null;
+        JSONArray af = sd.optJSONArray("adaptiveFormats");
+        if (af == null) return null;
+
+        String bestUrl = null;
+        String bestMime = "audio/webm";
+        String bestLen = "";
+        int bestScore = -1;
+
+        for (int i = 0; i < af.length(); i++) {
+            JSONObject fmt = af.optJSONObject(i);
+            if (fmt == null) continue;
+            String mime = fmt.optString("mimeType", "");
+            String url = fmt.optString("url", "");
+            if (!mime.startsWith("audio/") || url.isEmpty()) continue;
+
+            int br = fmt.optInt("averageBitrate", fmt.optInt("bitrate", 0));
+            boolean isOpus = mime.toLowerCase().contains("webm") || mime.toLowerCase().contains("opus");
+            int score = (isOpus ? 1000000 : 0) + br;
+            if (score > bestScore) {
+                bestScore = score;
+                bestUrl = url;
+                bestMime = mime.contains(";") ? mime.substring(0, mime.indexOf(';')).trim() : mime;
+                bestLen = fmt.optString("contentLength", "");
+            }
+        }
+
+        if (bestUrl == null) return null;
+        String[] entry = new String[]{bestUrl, bestMime, bestLen, String.valueOf(System.currentTimeMillis() + 2 * 3600 * 1000L)};
+        synchronized (streamUrlCache) {
+            streamUrlCache.put(videoId, entry);
+        }
+        return entry;
+    }
+
+    private WebResourceResponse fetchDirectYoutubeAudioResponse(String videoId, Map<String, String> reqHeaders) {
+        try {
+            String[] info = resolveDirectYoutubeAudio(videoId);
+            if (info == null) return null;
+
+            HttpURLConnection conn = (HttpURLConnection) new URL(info[0]).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(20000);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15");
+            if (reqHeaders != null) {
+                for (Map.Entry<String, String> e : reqHeaders.entrySet()) {
+                    if ("range".equalsIgnoreCase(e.getKey()) && e.getValue() != null) {
+                        conn.setRequestProperty("Range", e.getValue());
+                        break;
+                    }
+                }
+            }
+
+            int status = conn.getResponseCode();
+            if (status != 200 && status != 206) {
+                synchronized (streamUrlCache) { streamUrlCache.remove(videoId); }
+                conn.disconnect();
+                return null;
+            }
+
+            String ct = conn.getContentType();
+            String mime = (ct != null && ct.startsWith("audio/"))
+                ? (ct.contains(";") ? ct.substring(0, ct.indexOf(';')).trim() : ct)
+                : info[1];
+
+            Map<String, String> respHeaders = new HashMap<>();
+            respHeaders.put("Access-Control-Allow-Origin", "*");
+            respHeaders.put("Access-Control-Expose-Headers", "Content-Type, Content-Length, Content-Range, Accept-Ranges");
+            respHeaders.put("Accept-Ranges", "bytes");
+            String cl = conn.getHeaderField("Content-Length");
+            if (cl != null && !cl.isEmpty()) respHeaders.put("Content-Length", cl);
+            else if (info[2] != null && !info[2].isEmpty()) respHeaders.put("Content-Length", info[2]);
+            String cr = conn.getHeaderField("Content-Range");
+            if (cr != null && !cr.isEmpty()) respHeaders.put("Content-Range", cr);
+
+            String reason = status == 206 ? "Partial Content" : "OK";
+            return new WebResourceResponse(mime, null, status, reason, respHeaders, conn.getInputStream());
+        } catch (Throwable e) {
+            synchronized (streamUrlCache) { streamUrlCache.remove(videoId); }
+            return null;
+        }
+    }
+
     public String getSavedServerUrl() {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String url = prefs.getString(KEY_SERVER_URL, DEFAULT_URL);
         if (url == null || url.trim().isEmpty()) return DEFAULT_URL;
-        return url.trim();
+        String trimmed = url.trim();
+        if (trimmed.contains("project-aplikasi-rythm-music.vercel.app") || trimmed.contains("aurabeat.vercel.app")) {
+            prefs.edit().putString(KEY_SERVER_URL, DEFAULT_URL).apply();
+            return DEFAULT_URL;
+        }
+        return trimmed;
     }
 
     public void updateServerUrl(final String rawUrl) {
@@ -357,7 +572,7 @@ public class MainActivity extends Activity {
             + ".go{background:linear-gradient(135deg,#ff3b6b,#ff6b4a);}.retry{background:rgba(255,255,255,0.12);}</style></head><body>"
             + "<div class='box'><h2>AuraBeat Server Belum Terhubung</h2>"
             + "<p>Tidak bisa mengakses <b>" + escapedUrl + "</b>.<br>Masukkan URL Vercel atau IP LAN Laptop (contoh: http://192.168.1.5:3100).</p>"
-            + "<input id='u' value='" + escapedUrl + "' placeholder='https://project-aplikasi-rythm-music.vercel.app' />"
+            + "<input id='u' value='" + escapedUrl + "' placeholder='https://rythm-music-app.vercel.app' />"
             + "<div class='row'><button class='retry' onclick='location.reload()'>Coba Lagi</button>"
             + "<button class='go' onclick='saveUrl()'>Hubungkan</button></div></div>"
             + "<script>function saveUrl(){var v=document.getElementById('u').value.trim();if(v&&window.AuraBeatAndroid){window.AuraBeatAndroid.setServerUrl(v);}}</script>"
