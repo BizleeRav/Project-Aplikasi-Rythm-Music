@@ -1,8 +1,8 @@
 /**
- * AuraBeat Muse Dash Engine (Dedicated Mobile Landscape Gameplay)
+ * AuraBeat Cyber Dash Engine (Dedicated Mobile Landscape Gameplay)
  * Controls:
  *  - Multi-Touch: Left half = Lane 0 (Air/Top), Right half = Lane 1 (Ground/Bottom) (swappable)
- *  - Keyboard fallback (for mobile emulation testing): D/F/ArrowUp = Air, J/K/ArrowDown = Ground
+ *  - Keyboard fallback: D/F/ArrowUp = Air, J/K/ArrowDown = Ground
  */
 (function (global) {
   'use strict';
@@ -10,7 +10,7 @@
   class MuseDashEngine {
     constructor(opts) {
       this.canvas = opts.canvas;
-      this.ctx = this.canvas.getContext('2d');
+      this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true }) || this.canvas.getContext('2d');
       this.sound = opts.soundEngine;
       this.chart = opts.chart;
       this.noteSpeed = opts.noteSpeed || 1.0;
@@ -51,6 +51,10 @@
 
       this.runnerLane = 1;
       this.runnerY = 0;
+      this.runnerMood = 'idle';
+      this.moodTimer = 0;
+      this.spinAngle = 0;
+      this.squashY = 1;
       this.slashAnim = 0;
       this.slashLane = 1;
       this.laneFlash = [0, 0];
@@ -63,7 +67,12 @@
       this.popups = [];
       this.milestones = [];
       this.afterimages = [];
-      this.stars = this._initStars(42);
+      this.stars = this._initStars(36);
+
+      this._gradNormal = null;
+      this._gradFever = null;
+      this._lastFrameMs = 0;
+      this._lastHudEmitMs = 0;
 
       this.coverImg = null;
       if (opts.coverUrl) {
@@ -77,7 +86,7 @@
       this.paused = false;
       this.finished = false;
       this.rafId = null;
-      this.dpr = Math.min(2, window.devicePixelRatio || 1);
+      this.dpr = Math.min(1.75, window.devicePixelRatio || 1);
       this.width = 960;
       this.height = 540;
 
@@ -98,7 +107,7 @@
           x: Math.random(),
           y: Math.random() * 0.72,
           s: 1 + Math.random() * 2,
-          spd: 0.04 + Math.random() * 0.12
+          spd: 0.04 + Math.random() * 0.14
         });
       }
       return arr;
@@ -106,7 +115,8 @@
 
     start() {
       this._resize();
-      this.runnerY = this.height * 0.68;
+      this.runnerY = this.height * 0.69;
+      this._lastFrameMs = 0;
 
       window.addEventListener('resize', this._onResize);
       window.addEventListener('keydown', this._onKeyDown);
@@ -128,6 +138,7 @@
     pause() {
       if (!this.running || this.paused) return;
       this.paused = true;
+      this._lastFrameMs = 0;
       this.activeTouchMap.clear();
       this.activeHoldCount = [0, 0];
       this.sound.pauseSong();
@@ -136,6 +147,7 @@
     resume() {
       if (!this.running || !this.paused) return;
       this.paused = false;
+      this._lastFrameMs = 0;
       this.sound.resumeSong();
       this.rafId = requestAnimationFrame(this._loop);
     }
@@ -161,11 +173,22 @@
 
     _resize() {
       const rect = this.canvas.getBoundingClientRect();
-      this.dpr = Math.min(2, window.devicePixelRatio || 1);
+      this.dpr = Math.min(1.75, window.devicePixelRatio || 1);
       this.width = Math.max(320, rect.width || window.innerWidth);
       this.height = Math.max(240, rect.height || window.innerHeight);
       this.canvas.width = Math.floor(this.width * this.dpr);
       this.canvas.height = Math.floor(this.height * this.dpr);
+
+      const gNorm = this.ctx.createLinearGradient(0, 0, 0, this.height);
+      gNorm.addColorStop(0, 'rgba(12, 19, 32, 0.72)');
+      gNorm.addColorStop(1, 'rgba(6, 9, 14, 0.94)');
+      this._gradNormal = gNorm;
+
+      const gFev = this.ctx.createLinearGradient(0, 0, 0, this.height);
+      gFev.addColorStop(0, 'rgba(5, 213, 148, 0.16)');
+      gFev.addColorStop(0.55, 'rgba(56, 189, 248, 0.14)');
+      gFev.addColorStop(1, 'rgba(6, 9, 14, 0.92)');
+      this._gradFever = gFev;
     }
 
     _laneForX(clientX) {
@@ -244,7 +267,12 @@
 
     triggerLane(lane) {
       const songTime = this.sound.getSongTime();
+      const prevLane = this.runnerLane;
       this.runnerLane = lane;
+      if (lane === 0 && prevLane === 1) {
+        this.spinAngle = Math.PI * 2;
+      }
+      this.squashY = 0.84;
       this.slashLane = lane;
       this.slashAnim = 1;
       this.laneFlash[lane] = 1;
@@ -258,6 +286,8 @@
           this.combo++;
           if (this.combo > this.maxCombo) this.maxCombo = this.combo;
           this.score += this.feverActive ? 300 : 150;
+          this.runnerMood = 'happy';
+          this.moodTimer = 0.28;
           this.screenShake = 5;
           this._spawnParticles(this.hitX + 24, (this.airY + this.groundY) * 0.5, '#ffd166', 6);
           if (global.AuraBeatAndroid && typeof global.AuraBeatAndroid.vibrate === 'function') {
@@ -268,7 +298,7 @@
             n.hit = true;
             this.perfect++;
             this.score += this.feverActive ? 1200 : 600;
-            this._spawnParticles(this.hitX + 24, (this.airY + this.groundY) * 0.5, '#f43f5e', 16);
+            this._spawnParticles(this.hitX + 24, (this.airY + this.groundY) * 0.5, '#f43f5e', 14);
             this.popups.push({ text: 'BOSS KO!', color: '#ffd166', x: this.hitX + 40, y: this.airY - 26, alpha: 1 });
           }
           this._emitHud();
@@ -322,12 +352,16 @@
       if (label === 'PERFECT') this.perfect++;
       else this.good++;
 
+      this.runnerMood = 'happy';
+      this.moodTimer = 0.28;
+      this.squashY = 0.82;
+
       const feverMult = this.feverActive ? 2 : 1;
       const comboMult = 1 + Math.min(0.8, Math.floor(this.combo / 15) * 0.1);
       this.score += Math.round(basePts * comboMult * feverMult);
 
       if (!this.feverActive) {
-        this.fever = Math.min(100, this.fever + (label === 'PERFECT' ? 4.2 : 2.2));
+        this.fever = Math.min(100, this.fever + (label === 'PERFECT' ? 4.4 : 2.3));
         if (this.fever >= 100) {
           this.feverActive = true;
           this.feverTimeLeft = 7.0;
@@ -338,7 +372,7 @@
       }
 
       const color = label === 'PERFECT' ? '#05d594' : '#38bdf8';
-      this._spawnParticles(this.hitX, y, color, label === 'PERFECT' ? 12 : 7);
+      this._spawnParticles(this.hitX, y, color, label === 'PERFECT' ? 11 : 6);
       this.popups.push({ text: label, color, x: this.hitX + 20, y: y - 40, alpha: 1 });
       if (this.combo > 0 && this.combo !== this.lastMilestone &&
           (this.combo === 25 || this.combo === 50 || this.combo % 50 === 0)) {
@@ -359,6 +393,8 @@
       this.lastMilestone = 0;
       this.miss++;
       this.hp = Math.max(0, this.hp - 18);
+      this.runnerMood = 'miss';
+      this.moodTimer = 0.38;
       this.screenShake = 6;
       this.popups.push({ text: 'MISS', color: '#f43f5e', x: this.hitX + 20, y: y - 40, alpha: 1 });
       this._emitHud();
@@ -383,8 +419,10 @@
     }
 
     _spawnParticles(x, y, color, count) {
-      for (let i = 0; i < count; i++) {
-        const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+      if (this.particles.length >= 80) return;
+      const allowance = Math.min(count, 80 - this.particles.length);
+      for (let i = 0; i < allowance; i++) {
+        const ang = (Math.PI * 2 * i) / allowance + (Math.random() - 0.5) * 0.5;
         const spd = 140 + Math.random() * 240;
         this.particles.push({
           x,
@@ -405,6 +443,7 @@
     }
 
     _emitHud() {
+      this._lastHudEmitMs = performance.now();
       this.onHudUpdate({
         score: this.score,
         combo: this.combo,
@@ -420,18 +459,25 @@
       });
     }
 
-    _tick() {
+    _tick(nowMs) {
       if (!this.running || this.paused) return;
+
+      const dt = this._lastFrameMs ? Math.min(0.05, Math.max(0.001, (nowMs - this._lastFrameMs) / 1000)) : (1 / 60);
+      this._lastFrameMs = nowMs;
 
       const ctx = this.ctx;
       const w = this.width;
       const h = this.height;
       const songTime = this.sound.getSongTime();
-      const dt = 1 / 60;
 
       this.airY = h * 0.36;
       this.groundY = h * 0.69;
-      this.hitX = Math.max(115, w * 0.21);
+      this.hitX = Math.max(118, w * 0.21);
+
+      if (this.moodTimer > 0) {
+        this.moodTimer -= dt;
+        if (this.moodTimer <= 0) this.runnerMood = 'idle';
+      }
 
       if (this.feverActive) {
         this.feverTimeLeft -= dt;
@@ -440,6 +486,7 @@
           this.feverActive = false;
           this.fever = 0;
         }
+        if (nowMs - this._lastHudEmitMs > 120) this._emitHud();
       }
 
       for (const n of this.notes) {
@@ -460,14 +507,15 @@
               n.completed = true;
               n.judged = true;
               this.score += this.feverActive ? 400 : 200;
-              this._spawnParticles(this.hitX, n.lane === 0 ? this.airY : this.groundY, '#05d594', 12);
+              this._spawnParticles(this.hitX, n.lane === 0 ? this.airY : this.groundY, '#05d594', 10);
               this._emitHud();
             } else if (this.activeHoldCount[n.lane] <= 0) {
               n.holding = false;
               n.judged = true;
-            } else if (Math.random() < 0.35) {
-              this.score += this.feverActive ? 20 : 10;
+            } else if (nowMs - this._lastHudEmitMs > 95) {
+              this.score += this.feverActive ? 35 : 18;
               this._spawnParticles(this.hitX, n.lane === 0 ? this.airY : this.groundY, '#38bdf8', 2);
+              this._emitHud();
             }
           } else if (songTime - n.time > this.missSec) {
             n.judged = true;
@@ -502,17 +550,20 @@
       }
 
       const targetY = this.runnerLane === 0 ? this.airY : this.groundY;
-      this.runnerY += (targetY - this.runnerY) * 0.36;
+      const damp = 1 - Math.exp(-22 * dt);
+      this.runnerY += (targetY - this.runnerY) * damp;
+      this.spinAngle *= Math.exp(-15 * dt);
+      this.squashY += (1 - this.squashY) * (1 - Math.exp(-16 * dt));
       this.slashAnim = Math.max(0, this.slashAnim - dt * 6.5);
       this.laneFlash[0] = Math.max(0, this.laneFlash[0] - dt * 5.0);
       this.laneFlash[1] = Math.max(0, this.laneFlash[1] - dt * 5.0);
       this.screenShake = Math.max(0, this.screenShake - dt * 28);
 
-      if (this.feverActive || Math.abs(targetY - this.runnerY) > 6) {
+      if ((this.feverActive || Math.abs(targetY - this.runnerY) > 7) && this.afterimages.length < 14) {
         this.afterimages.push({
           x: this.hitX - 18,
           y: this.runnerY,
-          alpha: 0.65,
+          alpha: 0.62,
           color: this.feverActive ? '#05d594' : (this.runnerLane === 0 ? '#38bdf8' : '#f43f5e')
         });
       }
@@ -523,10 +574,11 @@
         ctx.translate((Math.random() - 0.5) * this.screenShake, (Math.random() - 0.5) * this.screenShake);
       }
 
-      this._renderBackdrop(ctx, w, h, songTime, dt);
+      const spec = this.sound.getEnergySpectrum();
+      this._renderBackdrop(ctx, w, h, songTime, dt, spec);
       this._renderLanes(ctx, w, h);
       this._renderNotes(ctx, w, h, songTime);
-      this._renderRunner(ctx, songTime, dt);
+      this._renderRunner(ctx, songTime, dt, spec);
       this._renderEffects(ctx, dt);
       this._renderTouchHints(ctx, w, h);
       this._renderProgressBar(ctx, w, h, songTime);
@@ -536,7 +588,7 @@
       this.rafId = requestAnimationFrame(this._loop);
     }
 
-    _renderBackdrop(ctx, w, h, songTime, dt) {
+    _renderBackdrop(ctx, w, h, songTime, dt, spec) {
       ctx.fillStyle = '#06090e';
       ctx.fillRect(0, 0, w, h);
 
@@ -550,38 +602,63 @@
         ctx.restore();
       }
 
-      const spec = this.sound.getEnergySpectrum();
-      const grad = ctx.createLinearGradient(0, 0, 0, h);
-      if (this.feverActive) {
-        grad.addColorStop(0, 'rgba(5, 213, 148, 0.14)');
-        grad.addColorStop(0.55, 'rgba(56, 189, 248, 0.14)');
-        grad.addColorStop(1, 'rgba(6, 9, 14, 0.92)');
-      } else {
-        grad.addColorStop(0, 'rgba(12, 17, 26, 0.72)');
-        grad.addColorStop(1, 'rgba(6, 9, 14, 0.94)');
-      }
-      ctx.fillStyle = grad;
+      ctx.fillStyle = this.feverActive ? this._gradFever : this._gradNormal;
       ctx.fillRect(0, 0, w, h);
 
+      // Sweeping concert stage spotlights behind runner
+      const spotSwing = Math.sin(songTime * (this.bpm / 60) * 1.4) * 0.22;
+      for (let i = 0; i < 2; i++) {
+        const sx = w * (0.28 + i * 0.44);
+        ctx.save();
+        ctx.translate(sx, 0);
+        ctx.rotate((i === 0 ? 0.25 : -0.25) + spotSwing);
+        ctx.fillStyle = i === 0
+          ? (this.feverActive ? 'rgba(255, 209, 102, 0.08)' : 'rgba(56, 189, 248, 0.06)')
+          : 'rgba(244, 63, 94, 0.05)';
+        ctx.beginPath();
+        ctx.moveTo(-18, 0);
+        ctx.lineTo(18, 0);
+        ctx.lineTo(150, h);
+        ctx.lineTo(-150, h);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
       for (const s of this.stars) {
-        s.x -= s.spd * dt * (this.feverActive ? 2.2 : 1.0);
+        s.x -= s.spd * dt * (this.feverActive ? 2.4 : 1.0);
         if (s.x < 0) s.x = 1;
-        ctx.fillStyle = `rgba(248, 250, 252, ${0.22 + spec.mid * 0.4})`;
+        ctx.fillStyle = `rgba(248, 250, 252, ${0.22 + spec.mid * 0.42})`;
         ctx.beginPath();
         ctx.arc(s.x * w, s.y * h, s.s, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      const scroll = (Math.max(0, songTime) * 75 * this.noteSpeed) % 160;
+      // Parallax cyber skyline
+      const scroll = (Math.max(0, songTime) * 80 * this.noteSpeed) % 160;
       ctx.fillStyle = this.feverActive ? 'rgba(5, 213, 148, 0.14)' : 'rgba(56, 189, 248, 0.08)';
       for (let x = -scroll; x < w + 160; x += 80) {
-        const bh = 48 + ((Math.round((x + scroll) / 80) * 37) % 85) + spec.bass * 32;
-        ctx.fillRect(x, this.groundY + 32 - bh, 56, bh);
+        const bh = 46 + ((Math.round((x + scroll) / 80) * 37) % 86) + spec.bass * 34;
+        ctx.fillRect(x, this.groundY + 32 - bh, 54, bh);
       }
 
-      // Beat-pulsing vertical grid lines
+      // Fever speed lines
+      if (this.feverActive) {
+        ctx.strokeStyle = 'rgba(255, 209, 102, 0.22)';
+        ctx.lineWidth = 2;
+        const speedOffset = (songTime * 900) % w;
+        for (let i = 0; i < 6; i++) {
+          const ly = (h * 0.16) + i * (h * 0.13);
+          const lx = (w - ((speedOffset + i * 190) % w));
+          ctx.beginPath();
+          ctx.moveTo(lx, ly);
+          ctx.lineTo(lx + 75, ly);
+          ctx.stroke();
+        }
+      }
+
       const beatPhase = Math.max(0, ((songTime * this.bpm) / 60) % 1);
-      const gridAlpha = 0.04 + Math.pow(1 - beatPhase, 2.5) * 0.08;
+      const gridAlpha = 0.04 + Math.pow(1 - beatPhase, 2.5) * 0.09;
       ctx.strokeStyle = this.feverActive ? `rgba(255, 209, 102, ${gridAlpha * 1.4})` : `rgba(56, 189, 248, ${gridAlpha})`;
       ctx.lineWidth = 1;
       for (let gx = (w - (Math.max(0, songTime) * 180 * this.noteSpeed) % 120); gx > 0; gx -= 120) {
@@ -607,7 +684,7 @@
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(this.hitX, ln.y, 24 + ln.flash * 8, 0, Math.PI * 2);
+        ctx.arc(this.hitX, ln.y, 25 + ln.flash * 8, 0, Math.PI * 2);
         ctx.fillStyle = ln.flash > 0 ? `${ln.color}38` : 'rgba(255,255,255,0.04)';
         ctx.fill();
         ctx.lineWidth = 3;
@@ -628,8 +705,8 @@
         if (!a.judged && !b.judged && a.type === 'double' && b.type === 'double' && Math.abs(a.time - b.time) < 0.01) {
           const x = this.hitX + (a.time - songTime) * pxPerSec;
           if (x > this.hitX - 60 && x < w + 60) {
-            ctx.strokeStyle = 'rgba(5, 213, 148, 0.65)';
-            ctx.lineWidth = 4;
+            ctx.strokeStyle = 'rgba(5, 213, 148, 0.72)';
+            ctx.lineWidth = 5;
             ctx.beginPath();
             ctx.moveTo(x, this.airY);
             ctx.lineTo(x, this.groundY);
@@ -652,15 +729,30 @@
           ctx.save();
           ctx.translate(bossX, bossY);
           ctx.scale(pulse, pulse);
+
+          // Mecha-DJ Core Boss
+          ctx.fillStyle = 'rgba(244, 63, 94, 0.25)';
+          ctx.beginPath();
+          ctx.arc(0, 0, 52, 0, Math.PI * 2);
+          ctx.fill();
+
           ctx.beginPath();
           ctx.arc(0, 0, 42, 0, Math.PI * 2);
-          ctx.fillStyle = '#f43f5e';
+          ctx.fillStyle = '#0f172a';
           ctx.fill();
           ctx.lineWidth = 4;
-          ctx.strokeStyle = '#05d594';
+          ctx.strokeStyle = '#ffd166';
           ctx.stroke();
 
-          ctx.font = '800 15px "Plus Jakarta Sans", sans-serif';
+          // Radial shield HP progress
+          const ratio = Math.max(0, 1 - (n.hits / n.hitsRequired));
+          ctx.strokeStyle = '#05d594';
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.arc(0, 0, 48, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * ratio);
+          ctx.stroke();
+
+          ctx.font = '800 14px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'center';
           ctx.fillStyle = '#ffffff';
           ctx.fillText(`TAP! ${n.hits}/${n.hitsRequired}`, 0, 5);
@@ -701,42 +793,69 @@
         ctx.save();
         ctx.translate(x, y);
         if (n.lane === 0) {
-          ctx.rotate(songTime * 2.6);
+          // Winged Cyber Drone (Air Lane)
+          const wingFlap = Math.sin(songTime * 22 + n.id) * 6;
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.38)';
+          ctx.beginPath();
+          ctx.moveTo(-6, -4);
+          ctx.lineTo(-24, -18 + wingFlap);
+          ctx.lineTo(-10, 4);
+          ctx.closePath();
+          ctx.moveTo(6, -4);
+          ctx.lineTo(24, -18 + wingFlap);
+          ctx.lineTo(10, 4);
+          ctx.closePath();
+          ctx.fill();
+
           ctx.fillStyle = n.type === 'double' ? '#05d594' : '#38bdf8';
           ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 3;
+          ctx.lineWidth = 2.6;
           ctx.beginPath();
-          ctx.roundRect(-18, -18, 36, 36, 10);
+          ctx.moveTo(0, -19);
+          ctx.lineTo(20, 0);
+          ctx.lineTo(0, 19);
+          ctx.lineTo(-20, 0);
+          ctx.closePath();
           ctx.fill();
           ctx.stroke();
+
+          ctx.fillStyle = '#06090e';
+          ctx.fillRect(-7, -3, 14, 5);
         } else {
+          // Bouncy Electro-Slime (Ground Lane)
+          const bounce = 1 + Math.sin(songTime * 15 + n.id) * 0.08;
+          ctx.scale(bounce, 2 - bounce);
           ctx.fillStyle = n.type === 'double' ? '#05d594' : '#f43f5e';
           ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 3;
+          ctx.lineWidth = 2.6;
           ctx.beginPath();
-          ctx.arc(0, 0, 20, 0, Math.PI * 2);
+          ctx.arc(0, 2, 19, Math.PI, 0);
+          ctx.lineTo(19, 14);
+          ctx.quadraticCurveTo(0, 20, -19, 14);
+          ctx.closePath();
           ctx.fill();
           ctx.stroke();
+
+          ctx.fillStyle = '#06090e';
+          ctx.beginPath();
+          ctx.arc(-6, 1, 2.6, 0, Math.PI * 2);
+          ctx.arc(6, 1, 2.6, 0, Math.PI * 2);
+          ctx.fill();
         }
-        ctx.fillStyle = '#06090e';
-        ctx.beginPath();
-        ctx.arc(-5, -2, 2.8, 0, Math.PI * 2);
-        ctx.arc(5, -2, 2.8, 0, Math.PI * 2);
-        ctx.fill();
         ctx.restore();
       }
     }
 
-    _renderRunner(ctx, songTime, dt) {
+    _renderRunner(ctx, songTime, dt, spec) {
       for (let i = this.afterimages.length - 1; i >= 0; i--) {
         const a = this.afterimages[i];
-        a.x -= 220 * dt;
-        a.alpha -= dt * 3.5;
+        a.x -= 230 * dt;
+        a.alpha -= dt * 3.8;
         if (a.alpha <= 0) {
           this.afterimages.splice(i, 1);
           continue;
         }
-        ctx.globalAlpha = a.alpha * 0.45;
+        ctx.globalAlpha = a.alpha * 0.4;
         ctx.fillStyle = a.color;
         ctx.beginPath();
         ctx.arc(a.x, a.y, 16, 0, Math.PI * 2);
@@ -744,49 +863,42 @@
         ctx.globalAlpha = 1;
       }
 
-      const rx = this.hitX - 24;
+      const rx = this.hitX - 28;
       const ry = this.runnerY;
 
-      if (this.feverActive) {
-        ctx.beginPath();
-        ctx.arc(rx, ry, 32 + Math.sin(songTime * 16) * 4, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(5, 213, 148, 0.24)';
-        ctx.fill();
+      if (global.AuraMascot) {
+        global.AuraMascot.draw(ctx, {
+          x: rx,
+          y: ry,
+          scale: 1.08,
+          songTime,
+          variant: 'dash',
+          mood: this.runnerMood,
+          spinAngle: this.spinAngle,
+          slashAnim: this.slashAnim,
+          lane: this.runnerLane,
+          feverActive: this.feverActive,
+          bassEnergy: spec.bass,
+          squashY: this.squashY,
+          bpm: this.bpm
+        });
       }
-
-      ctx.save();
-      ctx.translate(rx, ry + Math.sin(songTime * 14) * 2.5);
-
-      ctx.strokeStyle = this.feverActive ? '#05d594' : '#38bdf8';
-      ctx.lineWidth = 5;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(-6, -4);
-      ctx.quadraticCurveTo(-22, -11 + Math.sin(songTime * 20) * 5, -36, -2);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(0, 0, 19, 0, Math.PI * 2);
-      ctx.fillStyle = this.feverActive ? '#05d594' : '#f43f5e';
-      ctx.fill();
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = '#ffffff';
-      ctx.stroke();
-
-      ctx.fillStyle = '#06090e';
-      ctx.beginPath();
-      ctx.roundRect(2, -6, 13, 8, 4);
-      ctx.fill();
-      ctx.restore();
 
       if (this.slashAnim > 0) {
         const sy = this.slashLane === 0 ? this.airY : this.groundY;
         ctx.save();
         ctx.globalAlpha = this.slashAnim;
-        ctx.strokeStyle = this.slashLane === 0 ? '#38bdf8' : '#f43f5e';
+        ctx.strokeStyle = this.feverActive ? '#ffd166' : (this.slashLane === 0 ? '#38bdf8' : '#f43f5e');
         ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.arc(this.hitX, sy, 34, -Math.PI * 0.45, Math.PI * 0.45);
+        ctx.arc(this.hitX, sy, 36, -Math.PI * 0.48, Math.PI * 0.48);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(this.hitX + 4, sy, 32, -Math.PI * 0.35, Math.PI * 0.35);
         ctx.stroke();
         ctx.restore();
       }
@@ -797,7 +909,7 @@
         const p = this.particles[i];
         p.x += p.vx * dt;
         p.y += p.vy * dt;
-        p.alpha -= dt * 2.5;
+        p.alpha -= dt * 2.6;
         if (p.alpha <= 0) {
           this.particles.splice(i, 1);
           continue;
@@ -807,36 +919,36 @@
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
         ctx.fill();
-        ctx.globalAlpha = 1;
       }
+      ctx.globalAlpha = 1;
 
       for (let i = this.popups.length - 1; i >= 0; i--) {
         const pop = this.popups[i];
-        pop.y -= 32 * dt;
+        pop.y -= 36 * dt;
         pop.alpha -= dt * 2.2;
         if (pop.alpha <= 0) {
           this.popups.splice(i, 1);
           continue;
         }
+        ctx.save();
         ctx.globalAlpha = Math.min(1, pop.alpha);
-        ctx.font = '700 18px "Plus Jakarta Sans", sans-serif';
-        ctx.textAlign = 'center';
+        ctx.font = '800 18px "Plus Jakarta Sans", sans-serif';
         ctx.fillStyle = pop.color;
         ctx.fillText(pop.text, pop.x, pop.y);
-        ctx.globalAlpha = 1;
+        ctx.restore();
       }
 
       for (let i = this.milestones.length - 1; i >= 0; i--) {
         const m = this.milestones[i];
-        m.y -= 14 * dt;
-        m.alpha -= dt * 0.85;
+        m.y -= 20 * dt;
+        m.alpha -= dt * 1.1;
         if (m.alpha <= 0) {
           this.milestones.splice(i, 1);
           continue;
         }
         ctx.save();
         ctx.globalAlpha = Math.min(1, m.alpha);
-        ctx.font = '800 20px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '800 26px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = m.color;
         ctx.fillText(m.text, this.width * 0.5, m.y);
@@ -844,33 +956,33 @@
       }
     }
 
-    _renderProgressBar(ctx, w, h, songTime) {
-      if (songTime <= 0 || this.duration <= 0) return;
-      const pct = Math.max(0, Math.min(1, songTime / this.duration));
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.fillRect(0, h - 3, w, 3);
-      ctx.fillStyle = this.feverActive ? '#ffd166' : '#05d594';
-      ctx.fillRect(0, h - 3, w * pct, 3);
+    _renderTouchHints(ctx, w, h) {
+      ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.textAlign = 'left';
+      ctx.fillText(this.swapTouch ? 'TAP KIRI: BAWAH' : 'TAP KIRI: ATAS', 18, h - 18);
+      ctx.textAlign = 'right';
+      ctx.fillText(this.swapTouch ? 'TAP KANAN: ATAS' : 'TAP KANAN: BAWAH', w - 18, h - 18);
+      ctx.textAlign = 'left';
     }
 
-    _renderTouchHints(ctx, w, h) {
-      const leftLabel = this.swapTouch ? 'GROUND (BAWAH)' : 'AIR (ATAS)';
-      const rightLabel = this.swapTouch ? 'AIR (ATAS)' : 'GROUND (BAWAH)';
-      ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = 'rgba(248, 250, 252, 0.35)';
-      ctx.textAlign = 'left';
-      ctx.fillText(`◀ TAP: ${leftLabel}`, 18, h - 16);
-      ctx.textAlign = 'right';
-      ctx.fillText(`TAP: ${rightLabel} ▶`, w - 18, h - 16);
+    _renderProgressBar(ctx, w, h, songTime) {
+      const pct = Math.max(0, Math.min(1, songTime / Math.max(1, this.duration)));
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.fillRect(0, h - 4, w, 4);
+      ctx.fillStyle = this.feverActive ? '#ffd166' : '#05d594';
+      ctx.fillRect(0, h - 4, w * pct, 4);
     }
 
     _renderLeadIn(ctx, w, h, songTime) {
       if (songTime >= 0) return;
-      const secLeft = Math.ceil(-songTime);
-      ctx.font = '800 42px "Plus Jakarta Sans", sans-serif';
+      ctx.save();
+      ctx.font = '800 22px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillText(secLeft > 0 ? String(secLeft) : 'GO!', w * 0.5, h * 0.24);
+      ctx.fillStyle = '#05d594';
+      const secLeft = Math.ceil(-songTime);
+      ctx.fillText(`MULAI DALAM ${secLeft}...`, w * 0.5, h * 0.19);
+      ctx.restore();
     }
   }
 

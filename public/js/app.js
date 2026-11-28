@@ -23,12 +23,24 @@
     dspPreset: 'dolby',
     swapTouch: false,
     noFail: false,
+    mobileMode: 'musedash',
+    gyroSensitivity: 1.2,
     serverUrl: ''
   };
 
+  const MOBILE_MODE_META = {
+    musedash: { label: 'DASH', hint: 'Tap kiri = Atas • Tap kanan = Bawah' },
+    rotaeno: { label: 'ROTAENO', hint: 'Miringkan HP / Geser + Tap Lingkaran 360°' },
+    dreams: { label: 'DREAMS', hint: 'Tap 4 Jalur Panggung • Swipe atas untuk Flick' }
+  };
+
+  const initialSettings = loadSettings();
+
   const state = {
     isMobile: isMobilePlatform,
-    mode: isMobilePlatform ? 'musedash' : 'orbital',
+    mode: isMobilePlatform
+      ? (MOBILE_MODE_META[initialSettings.mobileMode] ? initialSettings.mobileMode : 'musedash')
+      : 'orbital',
     difficulty: 'medium',
     genre: 'anime',
     tracks: [],
@@ -37,7 +49,7 @@
     engine: null,
     lastBuffer: null,
     lastTrackKey: null,
-    settings: loadSettings(),
+    settings: initialSettings,
     scores: loadScores()
   };
 
@@ -144,11 +156,13 @@
     btnDeskPreview: document.getElementById('btn-desk-preview'),
     btnDeskPlay: document.getElementById('btn-desk-play'),
 
-    mobCarousel: document.getElementById('mob-carousel'),
+    mobTrackGrid: document.getElementById('mob-track-grid'),
     mobSearchForm: document.getElementById('mob-search-form'),
     mobSearchInput: document.getElementById('mob-search-input'),
+    mobSelCover: document.getElementById('mob-sel-cover'),
     mobSelTitle: document.getElementById('mob-sel-title'),
     mobSelSub: document.getElementById('mob-sel-sub'),
+    mobModeHint: document.getElementById('mob-mode-hint'),
     btnMobPreview: document.getElementById('btn-mob-preview'),
     btnMobPlay: document.getElementById('btn-mob-play'),
     btnMobDsp: document.getElementById('btn-mob-dsp'),
@@ -190,10 +204,20 @@
     global.soundEngine.setSfxVolume(state.settings.sfxVolume / 100);
     global.soundEngine.setOffsetMs(state.settings.offsetMs);
     syncDspUI(state.settings.dspPreset);
+    syncMobileModeUI();
 
     bindEvents();
     loadTrending(state.genre);
     initAutoUpdater();
+  }
+
+  function syncMobileModeUI() {
+    if (!state.isMobile) return;
+    const meta = MOBILE_MODE_META[state.mode] || MOBILE_MODE_META.musedash;
+    document.querySelectorAll('#mob-mode-selector .seg-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.mode === state.mode);
+    });
+    if (dom.mobModeHint) dom.mobModeHint.textContent = meta.hint;
   }
 
   function syncDspUI(presetKey) {
@@ -239,6 +263,20 @@
         updateBestDisplay();
       });
     });
+
+    const mobModeSel = document.getElementById('mob-mode-selector');
+    if (mobModeSel) {
+      mobModeSel.addEventListener('click', (e) => {
+        const btn = e.target.closest('.seg-btn');
+        if (!btn || !MOBILE_MODE_META[btn.dataset.mode]) return;
+        state.mode = btn.dataset.mode;
+        state.settings.mobileMode = state.mode;
+        saveSettings();
+        syncMobileModeUI();
+        renderTracks(state.tracks);
+        updateBestDisplay();
+      });
+    }
 
     // Desktop events
     dom.deskSearchForm.addEventListener('submit', (e) => {
@@ -349,7 +387,7 @@
 
   async function loadTrending(genre) {
     const htmlLoading = '<div class="loading-hint">Mengambil lagu dari YouTube Music...</div>';
-    if (state.isMobile) dom.mobCarousel.innerHTML = htmlLoading;
+    if (state.isMobile) dom.mobTrackGrid.innerHTML = htmlLoading;
     else dom.deskTrackList.innerHTML = htmlLoading;
 
     try {
@@ -359,14 +397,14 @@
       renderTracks(data.tracks || []);
     } catch (err) {
       const errHtml = `<div class="loading-hint">Gagal terhubung: ${escapeHtml(err.message)}</div>`;
-      if (state.isMobile) dom.mobCarousel.innerHTML = errHtml;
+      if (state.isMobile) dom.mobTrackGrid.innerHTML = errHtml;
       else dom.deskTrackList.innerHTML = errHtml;
     }
   }
 
   async function searchTracks(query) {
     const htmlLoading = '<div class="loading-hint">Mencari di YouTube Music...</div>';
-    if (state.isMobile) dom.mobCarousel.innerHTML = htmlLoading;
+    if (state.isMobile) dom.mobTrackGrid.innerHTML = htmlLoading;
     else dom.deskTrackList.innerHTML = htmlLoading;
 
     try {
@@ -376,7 +414,7 @@
       renderTracks(data.tracks || []);
     } catch (err) {
       const errHtml = `<div class="loading-hint">Error: ${escapeHtml(err.message)}</div>`;
-      if (state.isMobile) dom.mobCarousel.innerHTML = errHtml;
+      if (state.isMobile) dom.mobTrackGrid.innerHTML = errHtml;
       else dom.deskTrackList.innerHTML = errHtml;
     }
   }
@@ -385,36 +423,38 @@
     state.tracks = tracks;
     if (!tracks.length) {
       const empty = '<div class="loading-hint">Lagu tidak ditemukan.</div>';
-      if (state.isMobile) dom.mobCarousel.innerHTML = empty;
+      if (state.isMobile) dom.mobTrackGrid.innerHTML = empty;
       else dom.deskTrackList.innerHTML = empty;
       return;
     }
 
     if (state.isMobile) {
-      dom.mobCarousel.innerHTML = '';
+      dom.mobTrackGrid.innerHTML = '';
       for (const track of tracks) {
         const best = getBestScore(track.id, state.mode, state.difficulty);
         const card = document.createElement('div');
-        card.className = 'mob-card';
+        card.className = 'mob-song-tile';
         if (state.selectedTrack && state.selectedTrack.id === track.id) card.classList.add('selected');
         card.innerHTML = `
-          <div class="mob-card-cover">
+          <div class="mob-tile-thumb-wrap">
             <img src="${track.thumbnail}" alt="" loading="lazy" />
-            ${best ? `<span class="mob-card-grade">${best.grade}</span>` : ''}
+            <span class="mob-tile-dur">${escapeHtml(track.duration || '0:00')}</span>
           </div>
-          <div class="mob-card-title">${escapeHtml(track.title)}</div>
-          <div class="mob-card-artist">${escapeHtml(track.artist)}</div>
+          <div class="mob-tile-meta">
+            <div class="mob-tile-title">${escapeHtml(track.title)}</div>
+            <div class="mob-tile-artist">${escapeHtml(track.artist)}</div>
+          </div>
+          ${best ? `<span class="mob-tile-grade">${best.grade}</span>` : ''}
         `;
         card.onclick = () => {
-          document.querySelectorAll('.mob-card').forEach(c => c.classList.remove('selected'));
+          document.querySelectorAll('.mob-song-tile').forEach(c => c.classList.remove('selected'));
           card.classList.add('selected');
-          card.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
           selectTrack(track);
         };
-        dom.mobCarousel.appendChild(card);
+        dom.mobTrackGrid.appendChild(card);
       }
       if (!state.selectedTrack && tracks[0]) {
-        const first = dom.mobCarousel.querySelector('.mob-card');
+        const first = dom.mobTrackGrid.querySelector('.mob-song-tile');
         if (first) first.classList.add('selected');
         selectTrack(tracks[0]);
       }
@@ -463,6 +503,7 @@
     if (dom.ambientBg) dom.ambientBg.style.backgroundImage = `url("${cover}")`;
 
     if (state.isMobile) {
+      if (dom.mobSelCover) dom.mobSelCover.src = cover;
       dom.mobSelTitle.textContent = track.title;
       dom.btnMobPlay.disabled = false;
     } else {
@@ -559,9 +600,15 @@
     let chart = global.beatAnalyzer.getCachedChart(track.id, state.mode, state.difficulty);
     if (!chart) {
       const features = global.beatAnalyzer.analyzeAudioBuffer(buffer);
-      chart = state.mode === 'orbital'
-        ? global.beatAnalyzer.generateOrbitalChart(features, state.difficulty)
-        : global.beatAnalyzer.generateMuseDashChart(features, state.difficulty);
+      if (state.mode === 'orbital') {
+        chart = global.beatAnalyzer.generateOrbitalChart(features, state.difficulty);
+      } else if (state.mode === 'rotaeno') {
+        chart = global.beatAnalyzer.generateRotaenoChart(features, state.difficulty);
+      } else if (state.mode === 'dreams') {
+        chart = global.beatAnalyzer.generateDreamsChart(features, state.difficulty);
+      } else {
+        chart = global.beatAnalyzer.generateMuseDashChart(features, state.difficulty);
+      }
       global.beatAnalyzer.saveCachedChart(track.id, state.mode, state.difficulty, chart);
     }
 
@@ -583,18 +630,23 @@
     dom.game.classList.remove('hidden');
 
     dom.hudTitle.textContent = track.title;
-    dom.hudBadge.textContent = `${state.difficulty.toUpperCase()} • ${chart.bpm} BPM`;
+    const modeMeta = state.isMobile && MOBILE_MODE_META[state.mode] ? `${MOBILE_MODE_META[state.mode].label} • ` : '';
+    dom.hudBadge.textContent = `${modeMeta}${state.difficulty.toUpperCase()} • ${chart.bpm} BPM`;
     dom.hudCombo.textContent = '0';
     dom.hudCombo.classList.remove('combo-tier-1', 'combo-tier-2', 'combo-pop');
     dom.hudScore.textContent = '0000000';
     dom.hudAcc.textContent = '100.0%';
     dom.hudOdBar.classList.toggle('hidden', state.mode !== 'orbital');
     dom.hudOdFill.style.width = '0%';
-    dom.hudBars.classList.toggle('hidden', state.mode !== 'musedash');
+    dom.hudBars.classList.toggle('hidden', state.mode === 'orbital');
     dom.hudHpFill.style.width = '100%';
     dom.hudFeverFill.style.width = '0%';
 
-    const EngineClass = state.mode === 'orbital' ? global.OrbitalEngine : global.MuseDashEngine;
+    let EngineClass = global.MuseDashEngine;
+    if (state.mode === 'orbital') EngineClass = global.OrbitalEngine;
+    else if (state.mode === 'rotaeno') EngineClass = global.RotaenoEngine;
+    else if (state.mode === 'dreams') EngineClass = global.DreamsEngine;
+
     state.engine = new EngineClass({
       canvas: dom.canvas,
       soundEngine: global.soundEngine,
@@ -603,6 +655,7 @@
       noteSpeed: state.settings.noteSpeed,
       swapTouch: state.settings.swapTouch,
       noFail: state.settings.noFail,
+      gyroSensitivity: state.settings.gyroSensitivity,
       onHudUpdate: updateHud,
       onPause: togglePause,
       onFinish: (results) => showResultModal(track, chart, results)
@@ -615,12 +668,11 @@
   function updateHud(hud) {
     const comboVal = hud.combo || 0;
     dom.hudCombo.textContent = String(comboVal);
-    dom.hudCombo.classList.toggle('combo-tier-1', comboVal >= 25 && comboVal < 50 && !hud.overdriveActive);
+    dom.hudCombo.classList.toggle('combo-tier-1', comboVal >= 25 && comboVal < 50 && !hud.overdriveActive && !hud.feverActive);
     dom.hudCombo.classList.toggle('combo-tier-2', comboVal >= 50 || Boolean(hud.overdriveActive) || Boolean(hud.feverActive));
     if (comboVal > lastRenderedCombo) {
       dom.hudCombo.classList.remove('combo-pop');
-      void dom.hudCombo.offsetWidth;
-      dom.hudCombo.classList.add('combo-pop');
+      requestAnimationFrame(() => dom.hudCombo.classList.add('combo-pop'));
     }
     lastRenderedCombo = comboVal;
 
@@ -628,7 +680,7 @@
     dom.hudAcc.textContent = `${Number(hud.accuracy || 100).toFixed(1)}%`;
     if (state.mode === 'orbital') {
       dom.hudOdFill.style.width = `${Math.max(0, Math.min(100, hud.overdrive || 0))}%`;
-    } else if (state.mode === 'musedash') {
+    } else {
       const hpPct = Math.max(0, Math.min(100, ((hud.hp || 0) / (hud.maxHp || 250)) * 100));
       dom.hudHpFill.style.width = `${hpPct}%`;
       dom.hudFeverFill.style.width = `${Math.max(0, Math.min(100, hud.fever || 0))}%`;
@@ -710,6 +762,10 @@
     document.getElementById('val-svol').textContent = `${state.settings.sfxVolume}%`;
     document.getElementById('inp-swap-touch').checked = state.settings.swapTouch;
     document.getElementById('inp-nofail').checked = state.settings.noFail;
+    const inpGyro = document.getElementById('inp-gyro');
+    const valGyro = document.getElementById('val-gyro');
+    if (inpGyro) inpGyro.value = state.settings.gyroSensitivity || 1.2;
+    if (valGyro) valGyro.textContent = `${Number(state.settings.gyroSensitivity || 1.2).toFixed(1)}x`;
 
     const currentBridgeUrl = global.AuraBeatAndroid?.getServerUrl?.() || '';
     document.getElementById('inp-server-url').value = state.settings.serverUrl || currentBridgeUrl;
@@ -763,6 +819,14 @@
       state.settings.noFail = e.target.checked;
       saveSettings();
     };
+    const inpGyro = document.getElementById('inp-gyro');
+    if (inpGyro) {
+      inpGyro.oninput = () => {
+        state.settings.gyroSensitivity = Number(inpGyro.value);
+        document.getElementById('val-gyro').textContent = `${state.settings.gyroSensitivity.toFixed(1)}x`;
+        saveSettings();
+      };
+    }
     document.getElementById('btn-save-url').onclick = () => {
       const url = document.getElementById('inp-server-url').value.trim();
       state.settings.serverUrl = url;

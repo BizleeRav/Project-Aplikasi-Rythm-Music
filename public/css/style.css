@@ -629,77 +629,97 @@ body.has-titlebar .desktop-shell {
   color: var(--emerald);
 }
 
-.mob-carousel {
+.mob-workspace {
   flex: 1;
   min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 256px;
+  gap: 10px;
+}
+
+.mob-track-grid {
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  overflow-y: auto;
+  align-content: start;
+  padding: 2px 4px 4px 2px;
+  -webkit-overflow-scrolling: touch;
+  contain: layout style;
+}
+
+.mob-track-grid::-webkit-scrollbar { width: 4px; }
+.mob-track-grid::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 99px; }
+
+.mob-song-tile {
   display: flex;
   align-items: center;
-  gap: 12px;
-  overflow-x: auto;
-  scroll-snap-type: x mandatory;
-  padding: 4px 6px;
-  scrollbar-width: none;
-}
-
-.mob-carousel::-webkit-scrollbar { display: none; }
-
-.mob-card {
-  flex: 0 0 164px;
-  height: 100%;
-  max-height: 190px;
-  scroll-snap-align: center;
+  gap: 9px;
+  min-height: 68px;
+  padding: 7px 9px;
+  border-radius: 13px;
   background: var(--bg-card);
   border: 1.5px solid var(--border-subtle);
-  border-radius: 16px;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  transition: transform 0.16s ease, border-color 0.16s ease;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.14s ease, background 0.14s ease;
 }
 
-.mob-card.selected {
+.mob-song-tile:active { transform: scale(0.985); }
+
+.mob-song-tile.selected {
   border-color: var(--emerald);
-  background: rgba(5, 213, 148, 0.14);
-  transform: scale(1.03);
+  background: rgba(5, 213, 148, 0.15);
+  box-shadow: 0 6px 18px rgba(5, 213, 148, 0.18);
 }
 
-.mob-card-cover {
+.mob-tile-thumb-wrap {
   position: relative;
-  flex: 1;
-  min-height: 0;
-  border-radius: 10px;
+  width: 50px;
+  height: 50px;
+  border-radius: 9px;
   overflow: hidden;
+  flex-shrink: 0;
   background: #0c111a;
 }
 
-.mob-card-cover img {
+.mob-tile-thumb-wrap img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.mob-card-grade {
+.mob-tile-dur {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  background: rgba(6, 9, 14, 0.85);
-  color: var(--emerald);
-  font-size: 10px;
-  font-weight: 800;
-  padding: 2px 6px;
-  border-radius: 6px;
+  right: 2px;
+  bottom: 2px;
+  background: rgba(6, 9, 14, 0.86);
+  color: #e2e8f0;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 4px;
 }
 
-.mob-card-title {
+.mob-tile-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mob-tile-title {
   font-size: 12px;
   font-weight: 700;
-  white-space: nowrap;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.mob-card-artist {
+.mob-tile-artist {
   font-size: 10.5px;
   color: var(--muted);
   white-space: nowrap;
@@ -707,70 +727,136 @@ body.has-titlebar .desktop-shell {
   text-overflow: ellipsis;
 }
 
-.mob-dock {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  background: var(--bg-surface);
-  backdrop-filter: blur(16px);
-  border: 1px solid var(--border-subtle);
-  border-radius: 16px;
-  padding: 7px 10px;
+.mob-tile-grade {
+  align-self: flex-start;
+  background: rgba(5, 213, 148, 0.2);
+  color: var(--emerald);
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 7px;
+  flex-shrink: 0;
 }
 
-.mob-dock-info {
+.mob-stage-panel {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+  background: rgba(13, 19, 31, 0.92);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  padding: 10px;
+}
+
+.mob-sel-head {
   display: flex;
   align-items: center;
   gap: 9px;
   min-width: 0;
-  flex: 1;
+}
+
+.mob-sel-cover-wrap {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  border-radius: 10px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: #0c111a;
+}
+
+.mob-sel-cover-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .mob-preview-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  border: 1px solid var(--border-subtle);
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text);
-  font-size: 12px;
-  flex-shrink: 0;
+  position: absolute;
+  inset: 0;
+  border: none;
+  background: rgba(6, 9, 14, 0.45);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
 }
 
 .mob-dock-text {
   min-width: 0;
+  flex: 1;
   display: flex;
   flex-direction: column;
 }
 
 .mob-dock-text strong {
-  font-size: 13px;
+  font-size: 12.5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .mob-dock-text span {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.mob-diff {
-  width: 210px;
-  flex-shrink: 0;
+.mob-panel-group label {
+  display: block;
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-bottom: 4px;
 }
 
+.mob-mode-selector .seg-btn,
 .mob-diff .seg-btn {
   padding: 6px 4px;
-  font-size: 11.5px;
+  font-size: 11px;
+}
+
+.mob-mode-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--cyan);
+  line-height: 1.3;
 }
 
 .mob-play-btn {
-  width: auto;
-  padding: 10px 24px;
-  font-size: 13.5px;
-  flex-shrink: 0;
+  width: 100%;
+  padding: 10px 12px;
+  font-size: 13px;
+  border-radius: 12px;
+}
+
+@media (min-width: 1024px) {
+  .mob-track-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .mob-workspace {
+    grid-template-columns: minmax(0, 1fr) 216px;
+  }
+  .mob-track-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.platform-mobile .modal-backdrop,
+.platform-mobile .update-banner {
+  backdrop-filter: none;
 }
 
 /* =========================================================
@@ -966,10 +1052,6 @@ body.has-titlebar .desktop-shell {
    ========================================================= */
 .stage-card {
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(5, 213, 148, 0.06);
-}
-
-.mob-card.selected {
-  box-shadow: 0 10px 26px rgba(5, 213, 148, 0.22);
 }
 
 .btn-play {

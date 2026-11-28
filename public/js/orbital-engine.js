@@ -30,7 +30,7 @@
   class OrbitalEngine {
     constructor(opts) {
       this.canvas = opts.canvas;
-      this.ctx = this.canvas.getContext('2d');
+      this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true }) || this.canvas.getContext('2d');
       this.sound = opts.soundEngine;
       this.chart = opts.chart;
       this.noteSpeed = opts.noteSpeed || 1.0;
@@ -99,6 +99,7 @@
       this.paused = false;
       this.finished = false;
       this.rafId = null;
+      this._lastFrameMs = 0;
       this.dpr = Math.min(2, window.devicePixelRatio || 1);
       this.width = 1280;
       this.height = 720;
@@ -138,6 +139,7 @@
       this.running = true;
       this.paused = false;
       this.finished = false;
+      this._lastFrameMs = 0;
       this.sound.startSong(this.sound.currentBuffer, 2.0);
       this.rafId = requestAnimationFrame(this._loop);
     }
@@ -145,6 +147,7 @@
     pause() {
       if (!this.running || this.paused) return;
       this.paused = true;
+      this._lastFrameMs = 0;
       this.canvas.style.cursor = 'default';
       this.sound.pauseSong();
     }
@@ -152,6 +155,7 @@
     resume() {
       if (!this.running || !this.paused) return;
       this.paused = false;
+      this._lastFrameMs = 0;
       this.canvas.style.cursor = 'crosshair';
       this.sound.resumeSong();
       this.rafId = requestAnimationFrame(this._loop);
@@ -412,14 +416,15 @@
       });
     }
 
-    _tick() {
+    _tick(nowMs) {
       if (!this.running || this.paused) return;
 
       const ctx = this.ctx;
       const w = this.width;
       const h = this.height;
       const songTime = this.sound.getSongTime();
-      const dt = 1 / 60;
+      const dt = this._lastFrameMs ? Math.min(0.05, Math.max(0.001, (nowMs - this._lastFrameMs) / 1000)) : (1 / 60);
+      this._lastFrameMs = nowMs;
 
       // Overdrive timer
       if (this.overdriveActive) {

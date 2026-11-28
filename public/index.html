@@ -153,27 +153,45 @@
       <button class="genre-pill" data-genre="hits">Global</button>
     </div>
 
-    <section id="mob-carousel" class="mob-carousel">
-      <div class="loading-hint">Memuat lagu YouTube Music...</div>
-    </section>
+    <section class="mob-workspace">
+      <div id="mob-track-grid" class="mob-track-grid">
+        <div class="loading-hint">Memuat lagu YouTube Music...</div>
+      </div>
 
-    <footer class="mob-dock">
-      <div class="mob-dock-info">
-        <button id="btn-mob-preview" type="button" class="mob-preview-btn">▶</button>
-        <div class="mob-dock-text">
-          <strong id="mob-sel-title">Pilih Lagu</strong>
-          <span id="mob-sel-sub">Tap kartu lagu di atas</span>
+      <aside class="mob-stage-panel">
+        <div class="mob-sel-head">
+          <div class="mob-sel-cover-wrap">
+            <img id="mob-sel-cover" src="/icons/icon.png" alt="Cover" />
+            <button id="btn-mob-preview" type="button" class="mob-preview-btn" title="Preview">▶</button>
+          </div>
+          <div class="mob-dock-text">
+            <strong id="mob-sel-title">Pilih Lagu</strong>
+            <span id="mob-sel-sub">Tap kartu lagu di sebelah kiri</span>
+          </div>
         </div>
-      </div>
 
-      <div class="seg-control mob-diff diff-selector">
-        <button type="button" class="seg-btn" data-diff="easy">Easy</button>
-        <button type="button" class="seg-btn active" data-diff="medium">Medium</button>
-        <button type="button" class="seg-btn" data-diff="hard">Hard</button>
-      </div>
+        <div class="mob-panel-group">
+          <label>Mode Gameplay HP</label>
+          <div id="mob-mode-selector" class="seg-control mob-mode-selector">
+            <button type="button" class="seg-btn active" data-mode="musedash">Dash</button>
+            <button type="button" class="seg-btn" data-mode="rotaeno">Rotaeno</button>
+            <button type="button" class="seg-btn" data-mode="dreams">Dreams</button>
+          </div>
+          <small id="mob-mode-hint" class="mob-mode-hint">Tap kiri = Atas • Tap kanan = Bawah</small>
+        </div>
 
-      <button id="btn-mob-play" class="btn btn-play mob-play-btn" disabled>MAIN</button>
-    </footer>
+        <div class="mob-panel-group">
+          <label>Tingkat Kesulitan</label>
+          <div class="seg-control mob-diff diff-selector">
+            <button type="button" class="seg-btn" data-diff="easy">Easy</button>
+            <button type="button" class="seg-btn active" data-diff="medium">Medium</button>
+            <button type="button" class="seg-btn" data-diff="hard">Hard</button>
+          </div>
+        </div>
+
+        <button id="btn-mob-play" class="btn btn-play mob-play-btn" disabled>MULAI MAIN</button>
+      </aside>
+    </section>
   </main>
 
   <!-- ANALYZING OVERLAY -->
@@ -338,6 +356,14 @@
           <input id="inp-nofail" type="checkbox" />
         </div>
 
+        <div class="setting-row mobile-only">
+          <div class="setting-info">
+            <strong>Sensitivitas Gyro (Mode Rotaeno)</strong>
+            <span id="val-gyro">1.2x</span>
+          </div>
+          <input id="inp-gyro" type="range" min="0.6" max="2.0" step="0.1" value="1.2" />
+        </div>
+
         <div class="setting-row desktop-only">
           <div class="setting-info">
             <strong>Kontrol Laptop (360° Orbital Deflector)</strong>
@@ -388,8 +414,11 @@
 
   <script src="/js/beat-analyzer.js"></script>
   <script src="/js/sound-engine.js"></script>
+  <script src="/js/mascot-renderer.js"></script>
   <script src="/js/orbital-engine.js"></script>
   <script src="/js/musedash-engine.js"></script>
+  <script src="/js/rotaeno-engine.js"></script>
+  <script src="/js/dreams-engine.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>

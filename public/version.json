@@ -1,14 +1,14 @@
 {
-  "version": "1.3.3",
+  "version": "1.4.0",
   "desktop": {
-    "version": "1.3.3",
+    "version": "1.4.0",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "AuraBeat v1.3.3: Auto-update HP native langsung dari GitHub Releases (tidak tergantung Vercel) & upload APK otomatis di GitHub Releases."
+    "notes": "AuraBeat v1.4.0: Maskot baru Aura-Chan, 2 mode HP baru (Rotaeno 360° Gyro & Hololive Dreams 3D Idol 4-Lane), grid lagu HP 2-kolom baru, dan performa 120fps lebih smooth."
   },
   "android": {
-    "versionCode": 7,
-    "versionName": "1.3.3",
+    "versionCode": 8,
+    "versionName": "1.4.0",
     "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
-    "notes": "AuraBeat v1.3.3: Auto-update HP native langsung dari GitHub Releases (tidak tergantung Vercel) & upload APK otomatis di GitHub Releases."
+    "notes": "AuraBeat v1.4.0: Maskot baru Aura-Chan, 2 mode HP baru (Rotaeno 360° Gyro & Hololive Dreams 3D Idol 4-Lane), grid lagu HP 2-kolom baru, dan performa 120fps lebih smooth."
   }
 }
