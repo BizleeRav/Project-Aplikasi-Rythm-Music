@@ -1,34 +1,38 @@
 /**
- * AuraBeat App Controller
- * Connects YT Music search/streaming, DSP beatmap generation, Taiko & Muse Dash gameplay,
- * offset calibration, and local high-score persistence.
+ * AuraBeat App Controller v1.1.0
+ * Strict Platform Isolation:
+ *   - Desktop (.exe / PC) -> Desktop Lobby + CursorEngine (Mouse Cursor Rhythm)
+ *   - Mobile (.apk / Phone) -> Mobile Landscape Carousel Lobby + MuseDashEngine
  */
 (function (global) {
   'use strict';
 
-  const SETTINGS_KEY = 'aurabeat_settings_v1';
-  const SCORES_KEY = 'aurabeat_scores_v1';
+  const SETTINGS_KEY = 'aurabeat_settings_v2';
+  const SCORES_KEY = 'aurabeat_scores_v2';
 
-  const isMobileEnv = Boolean(global.AuraBeatAndroid) ||
+  const urlParams = new URLSearchParams(window.location.search);
+  const isMobilePlatform = Boolean(global.AuraBeatAndroid) ||
     /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
-    (window.innerWidth <= 920 && 'ontouchstart' in window);
+    urlParams.get('platform') === 'mobile';
 
   const defaultSettings = {
     offsetMs: 0,
     noteSpeed: 1.0,
     musicVolume: 85,
     sfxVolume: 85,
+    dspPreset: 'dolby',
     swapTouch: false,
     noFail: false,
     serverUrl: ''
   };
 
   const state = {
+    isMobile: isMobilePlatform,
+    mode: isMobilePlatform ? 'musedash' : 'cursor',
+    difficulty: 'medium',
+    genre: 'anime',
     tracks: [],
     selectedTrack: null,
-    mode: isMobileEnv ? 'musedash' : 'taiko',
-    difficulty: 'normal',
-    genre: 'anime',
     previewingId: null,
     engine: null,
     lastBuffer: null,
@@ -107,25 +111,47 @@
     setTimeout(() => { el.remove(); }, 2800);
   }
 
-  // ---- DOM References ----
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatDuration(sec) {
+    const t = Math.max(0, Math.floor(sec || 0));
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  }
+
   const dom = {
+    ambientBg: document.getElementById('ambient-bg'),
     titlebar: document.getElementById('electron-titlebar'),
-    lobby: document.getElementById('screen-lobby'),
+    lobbyDesktop: document.getElementById('lobby-desktop'),
+    lobbyMobile: document.getElementById('lobby-mobile'),
     game: document.getElementById('screen-game'),
     canvas: document.getElementById('game-canvas'),
-    trackList: document.getElementById('track-list'),
-    searchForm: document.getElementById('search-form'),
-    searchInput: document.getElementById('search-input'),
-    genreTabs: document.getElementById('genre-tabs'),
     localInput: document.getElementById('local-file-input'),
-    selCover: document.getElementById('sel-cover'),
-    selTitle: document.getElementById('sel-title'),
-    selArtist: document.getElementById('sel-artist'),
-    selDuration: document.getElementById('sel-duration'),
-    selBest: document.getElementById('sel-best'),
-    btnPreview: document.getElementById('btn-preview-toggle'),
-    btnPlay: document.getElementById('btn-play'),
-    modeHint: document.getElementById('mode-controls-hint'),
+
+    deskTrackList: document.getElementById('desk-track-list'),
+    deskSearchForm: document.getElementById('desk-search-form'),
+    deskSearchInput: document.getElementById('desk-search-input'),
+    deskSelCover: document.getElementById('desk-sel-cover'),
+    deskSelTitle: document.getElementById('desk-sel-title'),
+    deskSelArtist: document.getElementById('desk-sel-artist'),
+    deskSelDuration: document.getElementById('desk-sel-duration'),
+    deskSelBest: document.getElementById('desk-sel-best'),
+    btnDeskPreview: document.getElementById('btn-desk-preview'),
+    btnDeskPlay: document.getElementById('btn-desk-play'),
+
+    mobCarousel: document.getElementById('mob-carousel'),
+    mobSearchForm: document.getElementById('mob-search-form'),
+    mobSearchInput: document.getElementById('mob-search-input'),
+    mobSelTitle: document.getElementById('mob-sel-title'),
+    mobSelSub: document.getElementById('mob-sel-sub'),
+    btnMobPreview: document.getElementById('btn-mob-preview'),
+    btnMobPlay: document.getElementById('btn-mob-play'),
+    btnMobDsp: document.getElementById('btn-mob-dsp'),
 
     overlayAnalyzing: document.getElementById('overlay-analyzing'),
     anaCover: document.getElementById('ana-cover'),
@@ -148,8 +174,9 @@
   };
 
   function init() {
-    // Electron titlebar integration
-    if (global.electronAPI && global.electronAPI.isElectron) {
+    document.body.classList.add(state.isMobile ? 'platform-mobile' : 'platform-desktop');
+
+    if (!state.isMobile && global.electronAPI && global.electronAPI.isElectron) {
       document.body.classList.add('has-titlebar');
       dom.titlebar.classList.remove('hidden');
       document.getElementById('btn-win-min').onclick = () => global.electronAPI.minimize();
@@ -157,78 +184,126 @@
       document.getElementById('btn-win-close').onclick = () => global.electronAPI.close();
     }
 
-    // Apply initial audio settings
     global.soundEngine.setMusicVolume(state.settings.musicVolume / 100);
     global.soundEngine.setSfxVolume(state.settings.sfxVolume / 100);
     global.soundEngine.setOffsetMs(state.settings.offsetMs);
+    syncDspUI(state.settings.dspPreset);
 
-    syncModeUI();
     bindEvents();
     loadTrending(state.genre);
     initAutoUpdater();
   }
 
-  function syncModeUI() {
-    document.querySelectorAll('#mode-selector .seg-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.mode === state.mode);
+  function syncDspUI(presetKey) {
+    const table = global.soundEngine.getPresetTable();
+    const key = table[presetKey] ? presetKey : 'dolby';
+    state.settings.dspPreset = key;
+    global.soundEngine.applyPreset(key);
+
+    document.querySelectorAll('#desk-dsp-pills .dsp-chip').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.preset === key);
     });
-    dom.modeHint.textContent = state.mode === 'taiko'
-      ? 'Laptop Taiko: [F]/[J] Don (Merah) • [D]/[K] Ka (Biru)'
-      : 'HP Muse Dash: Tap Kiri = Atas (Air) • Tap Kanan = Bawah (Ground)';
-    updateBestDisplay();
+    const label = table[key]?.label || 'Dolby Atmos';
+    if (dom.btnMobDsp) dom.btnMobDsp.textContent = `DSP: ${label.split(' ')[0]}`;
+    const valDsp = document.getElementById('val-dsp-preset');
+    const selDsp = document.getElementById('inp-dsp-preset');
+    if (valDsp) valDsp.textContent = label;
+    if (selDsp) selDsp.value = key;
   }
 
   function updateBestDisplay() {
     if (!state.selectedTrack) {
-      dom.selBest.textContent = 'Best: -';
+      dom.deskSelBest.textContent = 'Best: -';
       return;
     }
     const best = getBestScore(state.selectedTrack.id, state.mode, state.difficulty);
-    dom.selBest.textContent = best ? `Best: ${best.grade} (${best.score.toLocaleString()})` : 'Best: Belum ada';
+    const label = best ? `${best.grade} • ${best.score.toLocaleString()}` : 'Belum ada';
+    dom.deskSelBest.textContent = `Best: ${label}`;
+    if (state.isMobile) {
+      dom.mobSelSub.textContent = `${state.selectedTrack.artist} • ${state.selectedTrack.duration || '0:00'}${best ? ` • Best ${best.grade}` : ''}`;
+    }
   }
 
   function bindEvents() {
-    dom.searchForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const q = dom.searchInput.value.trim();
-      if (!q) return;
-      searchTracks(q);
+    // Difficulty selectors (shared across Desktop & Mobile)
+    document.querySelectorAll('.diff-selector').forEach(group => {
+      group.addEventListener('click', (e) => {
+        const btn = e.target.closest('.seg-btn');
+        if (!btn) return;
+        state.difficulty = btn.dataset.diff;
+        document.querySelectorAll('.diff-selector .seg-btn').forEach(b => {
+          b.classList.toggle('active', b.dataset.diff === state.difficulty);
+        });
+        updateBestDisplay();
+      });
     });
 
-    dom.genreTabs.addEventListener('click', (e) => {
-      const btn = e.target.closest('.genre-pill');
+    // Desktop events
+    dom.deskSearchForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = dom.deskSearchInput.value.trim();
+      if (q) searchTracks(q);
+    });
+
+    document.getElementById('desk-genre-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('.nav-item');
       if (!btn) return;
-      document.querySelectorAll('.genre-pill').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('#desk-genre-list .nav-item').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       state.genre = btn.dataset.genre;
       loadTrending(state.genre);
     });
 
-    document.getElementById('mode-selector').addEventListener('click', (e) => {
-      const btn = e.target.closest('.seg-btn');
+    document.getElementById('desk-dsp-pills').addEventListener('click', (e) => {
+      const btn = e.target.closest('.dsp-chip');
       if (!btn) return;
-      state.mode = btn.dataset.mode;
-      syncModeUI();
+      syncDspUI(btn.dataset.preset);
+      saveSettings();
+      showToast(`Audio DSP: ${global.soundEngine.getPresetTable()[state.settings.dspPreset].label}`);
     });
 
-    document.getElementById('diff-selector').addEventListener('click', (e) => {
-      const btn = e.target.closest('.seg-btn');
+    document.getElementById('btn-desk-local').onclick = () => dom.localInput.click();
+    document.getElementById('btn-desk-settings').onclick = openSettings;
+    dom.btnDeskPreview.onclick = togglePreview;
+    dom.btnDeskPlay.onclick = startSelectedTrack;
+
+    // Mobile events
+    dom.mobSearchForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = dom.mobSearchInput.value.trim();
+      if (q) searchTracks(q);
+    });
+
+    document.getElementById('mob-genre-row').addEventListener('click', (e) => {
+      const btn = e.target.closest('.genre-pill');
       if (!btn) return;
-      document.querySelectorAll('#diff-selector .seg-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('#mob-genre-row .genre-pill').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
-      state.difficulty = btn.dataset.diff;
-      updateBestDisplay();
+      state.genre = btn.dataset.genre;
+      loadTrending(state.genre);
     });
 
-    dom.btnPreview.addEventListener('click', togglePreview);
-    dom.btnPlay.addEventListener('click', startSelectedTrack);
+    dom.btnMobDsp.onclick = () => {
+      const list = global.soundEngine.getPresetList();
+      const idx = list.findIndex(p => p.key === state.settings.dspPreset);
+      const next = list[(idx + 1) % list.length];
+      syncDspUI(next.key);
+      saveSettings();
+      showToast(`DSP: ${next.label}`);
+    };
 
-    // Local MP3/WAV upload
+    document.getElementById('btn-mob-local').onclick = () => dom.localInput.click();
+    document.getElementById('btn-mob-settings').onclick = openSettings;
+    dom.btnMobPreview.onclick = togglePreview;
+    dom.btnMobPlay.onclick = startSelectedTrack;
+
+    // Local MP3 upload
     dom.localInput.addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
       try {
         await global.soundEngine.initContext();
+        global.soundEngine.applyPreset(state.settings.dspPreset);
         dom.overlayAnalyzing.classList.remove('hidden');
         dom.anaCover.src = '/icons/icon.png';
         dom.anaTitle.textContent = file.name.replace(/\.[^.]+$/, '');
@@ -265,88 +340,116 @@
     document.getElementById('btn-quit-pause').onclick = quitToLobby;
     document.getElementById('btn-retry-res').onclick = retryGame;
     document.getElementById('btn-back-lobby').onclick = quitToLobby;
-
-    // Settings
-    document.getElementById('btn-open-settings').onclick = openSettings;
     document.getElementById('btn-close-settings').onclick = closeSettings;
+
     setupSettingsControls();
   }
 
-  function formatDuration(sec) {
-    const t = Math.max(0, Math.floor(sec || 0));
-    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-  }
-
   async function loadTrending(genre) {
-    dom.trackList.innerHTML = '<div class="loading-hint">Mengambil lagu dari YouTube Music...</div>';
+    const htmlLoading = '<div class="loading-hint">Mengambil lagu dari YouTube Music...</div>';
+    if (state.isMobile) dom.mobCarousel.innerHTML = htmlLoading;
+    else dom.deskTrackList.innerHTML = htmlLoading;
+
     try {
       const res = await fetch(`${getApiBase()}/api/trending?genre=${encodeURIComponent(genre)}`);
       const data = await res.json();
       if (!data.success) throw new Error(data.error || 'Gagal memuat');
       renderTracks(data.tracks || []);
     } catch (err) {
-      dom.trackList.innerHTML = `<div class="loading-hint">Gagal terhubung ke server: ${err.message}</div>`;
+      const errHtml = `<div class="loading-hint">Gagal terhubung: ${escapeHtml(err.message)}</div>`;
+      if (state.isMobile) dom.mobCarousel.innerHTML = errHtml;
+      else dom.deskTrackList.innerHTML = errHtml;
     }
   }
 
   async function searchTracks(query) {
-    dom.trackList.innerHTML = '<div class="loading-hint">Mencari di YouTube Music...</div>';
+    const htmlLoading = '<div class="loading-hint">Mencari di YouTube Music...</div>';
+    if (state.isMobile) dom.mobCarousel.innerHTML = htmlLoading;
+    else dom.deskTrackList.innerHTML = htmlLoading;
+
     try {
       const res = await fetch(`${getApiBase()}/api/search?q=${encodeURIComponent(query)}`);
       const data = await res.json();
       if (!data.success) throw new Error(data.error || 'Gagal mencari');
       renderTracks(data.tracks || []);
     } catch (err) {
-      dom.trackList.innerHTML = `<div class="loading-hint">Error pencarian: ${err.message}</div>`;
+      const errHtml = `<div class="loading-hint">Error: ${escapeHtml(err.message)}</div>`;
+      if (state.isMobile) dom.mobCarousel.innerHTML = errHtml;
+      else dom.deskTrackList.innerHTML = errHtml;
     }
   }
 
   function renderTracks(tracks) {
     state.tracks = tracks;
     if (!tracks.length) {
-      dom.trackList.innerHTML = '<div class="loading-hint">Lagu tidak ditemukan. Coba kata kunci lain.</div>';
+      const empty = '<div class="loading-hint">Lagu tidak ditemukan.</div>';
+      if (state.isMobile) dom.mobCarousel.innerHTML = empty;
+      else dom.deskTrackList.innerHTML = empty;
       return;
     }
 
-    dom.trackList.innerHTML = '';
-    for (const track of tracks) {
-      const card = document.createElement('div');
-      card.className = 'track-card';
-      if (state.selectedTrack && state.selectedTrack.id === track.id) {
-        card.classList.add('selected');
+    if (state.isMobile) {
+      dom.mobCarousel.innerHTML = '';
+      for (const track of tracks) {
+        const best = getBestScore(track.id, state.mode, state.difficulty);
+        const card = document.createElement('div');
+        card.className = 'mob-card';
+        if (state.selectedTrack && state.selectedTrack.id === track.id) card.classList.add('selected');
+        card.innerHTML = `
+          <div class="mob-card-cover">
+            <img src="${track.thumbnail}" alt="" loading="lazy" />
+            ${best ? `<span class="mob-card-grade">${best.grade}</span>` : ''}
+          </div>
+          <div class="mob-card-title">${escapeHtml(track.title)}</div>
+          <div class="mob-card-artist">${escapeHtml(track.artist)}</div>
+        `;
+        card.onclick = () => {
+          document.querySelectorAll('.mob-card').forEach(c => c.classList.remove('selected'));
+          card.classList.add('selected');
+          card.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+          selectTrack(track);
+        };
+        dom.mobCarousel.appendChild(card);
       }
-      card.innerHTML = `
+      if (!state.selectedTrack && tracks[0]) {
+        const first = dom.mobCarousel.querySelector('.mob-card');
+        if (first) first.classList.add('selected');
+        selectTrack(tracks[0]);
+      }
+      return;
+    }
+
+    // Desktop track list
+    dom.deskTrackList.innerHTML = '';
+    for (const track of tracks) {
+      const best = getBestScore(track.id, state.mode, state.difficulty);
+      const row = document.createElement('div');
+      row.className = 'track-row';
+      if (state.selectedTrack && state.selectedTrack.id === track.id) row.classList.add('selected');
+      row.innerHTML = `
         <img class="track-thumb" src="${track.thumbnail}" alt="" loading="lazy" />
         <div class="track-info">
           <div class="track-title">${escapeHtml(track.title)}</div>
           <div class="track-artist">${escapeHtml(track.artist)}</div>
-          <div class="track-meta">
-            <span>${escapeHtml(track.tag || 'YT MUSIC')}</span>
-            <span>${escapeHtml(track.duration || '0:00')}</span>
-          </div>
+        </div>
+        <div class="track-right-meta">
+          ${best ? `<span class="grade-pill">${best.grade}</span>` : ''}
+          <span>${escapeHtml(track.duration || '0:00')}</span>
         </div>
       `;
-      card.onclick = () => {
-        document.querySelectorAll('.track-card').forEach(c => c.classList.remove('selected'));
-        card.classList.add('selected');
+      row.onclick = () => {
+        document.querySelectorAll('.track-row').forEach(r => r.classList.remove('selected'));
+        row.classList.add('selected');
         selectTrack(track);
       };
-      dom.trackList.appendChild(card);
+      dom.deskTrackList.appendChild(row);
     }
 
-    if (!state.selectedTrack && tracks.length > 0) {
-      const first = dom.trackList.querySelector('.track-card');
+    if (!state.selectedTrack && tracks[0]) {
+      const first = dom.deskTrackList.querySelector('.track-row');
       if (first) first.classList.add('selected');
       selectTrack(tracks[0]);
     }
-  }
-
-  function escapeHtml(str) {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
   }
 
   function selectTrack(track) {
@@ -354,11 +457,19 @@
       stopPreview();
     }
     state.selectedTrack = track;
-    dom.selCover.src = track.thumbnail || '/icons/icon.png';
-    dom.selTitle.textContent = track.title;
-    dom.selArtist.textContent = track.artist;
-    dom.selDuration.textContent = track.duration || '0:00';
-    dom.btnPlay.disabled = false;
+    const cover = track.thumbnail || '/icons/icon.png';
+    if (dom.ambientBg) dom.ambientBg.style.backgroundImage = `url("${cover}")`;
+
+    if (state.isMobile) {
+      dom.mobSelTitle.textContent = track.title;
+      dom.btnMobPlay.disabled = false;
+    } else {
+      dom.deskSelCover.src = cover;
+      dom.deskSelTitle.textContent = track.title;
+      dom.deskSelArtist.textContent = track.artist;
+      dom.deskSelDuration.textContent = track.duration || '0:00';
+      dom.btnDeskPlay.disabled = false;
+    }
     updateBestDisplay();
   }
 
@@ -380,23 +491,27 @@
       return;
     }
     state.previewingId = state.selectedTrack.id;
-    dom.btnPreview.textContent = '■ Stop';
+    dom.btnDeskPreview.textContent = '■ Stop';
+    dom.btnMobPreview.textContent = '■';
     global.soundEngine.playPreview(getStreamUrl(state.selectedTrack), () => {
       state.previewingId = null;
-      dom.btnPreview.textContent = '▶ Preview';
+      dom.btnDeskPreview.textContent = '▶ Preview';
+      dom.btnMobPreview.textContent = '▶';
     });
   }
 
   function stopPreview() {
     global.soundEngine.stopPreview();
     state.previewingId = null;
-    dom.btnPreview.textContent = '▶ Preview';
+    dom.btnDeskPreview.textContent = '▶ Preview';
+    dom.btnMobPreview.textContent = '▶';
   }
 
   async function startSelectedTrack() {
     if (!state.selectedTrack) return;
     stopPreview();
     await global.soundEngine.initContext();
+    global.soundEngine.applyPreset(state.settings.dspPreset);
 
     const track = state.selectedTrack;
     if (track.isLocal && state.lastBuffer && state.lastTrackKey === track.id) {
@@ -432,17 +547,16 @@
   }
 
   async function launchGameWithBuffer(track, buffer) {
-    dom.anaStatus.textContent = 'Menganalisis ketukan, BPM & membuat beatmap...';
+    dom.anaStatus.textContent = 'Menyelaraskan beat-grid & membuat beatmap...';
     dom.anaBar.style.width = '90%';
 
-    // Yield frame so UI updates cleanly before FFT runs
     await new Promise(r => setTimeout(r, 40));
 
     let chart = global.beatAnalyzer.getCachedChart(track.id, state.mode, state.difficulty);
     if (!chart) {
       const features = global.beatAnalyzer.analyzeAudioBuffer(buffer);
-      chart = state.mode === 'taiko'
-        ? global.beatAnalyzer.generateTaikoChart(features, state.difficulty)
+      chart = state.mode === 'cursor'
+        ? global.beatAnalyzer.generateCursorChart(features, state.difficulty)
         : global.beatAnalyzer.generateMuseDashChart(features, state.difficulty);
       global.beatAnalyzer.saveCachedChart(track.id, state.mode, state.difficulty, chart);
     }
@@ -458,13 +572,14 @@
       state.engine = null;
     }
 
-    dom.lobby.classList.add('hidden');
+    dom.lobbyDesktop.classList.add('hidden');
+    dom.lobbyMobile.classList.add('hidden');
     dom.modalPause.classList.add('hidden');
     dom.modalResult.classList.add('hidden');
     dom.game.classList.remove('hidden');
 
     dom.hudTitle.textContent = track.title;
-    dom.hudBadge.textContent = `${state.mode.toUpperCase()} • ${state.difficulty.toUpperCase()} • ${chart.bpm} BPM`;
+    dom.hudBadge.textContent = `${state.difficulty.toUpperCase()} • ${chart.bpm} BPM`;
     dom.hudCombo.textContent = '0';
     dom.hudScore.textContent = '0000000';
     dom.hudAcc.textContent = '100.0%';
@@ -472,11 +587,12 @@
     dom.hudHpFill.style.width = '100%';
     dom.hudFeverFill.style.width = '0%';
 
-    const EngineClass = state.mode === 'taiko' ? global.TaikoEngine : global.MuseDashEngine;
+    const EngineClass = state.mode === 'cursor' ? global.CursorEngine : global.MuseDashEngine;
     state.engine = new EngineClass({
       canvas: dom.canvas,
       soundEngine: global.soundEngine,
       chart,
+      coverUrl: track.thumbnail,
       noteSpeed: state.settings.noteSpeed,
       swapTouch: state.settings.swapTouch,
       noFail: state.settings.noFail,
@@ -500,9 +616,8 @@
 
   function togglePause() {
     if (!state.engine || state.engine.finished) return;
-    if (state.engine.paused) {
-      resumeGame();
-    } else {
+    if (state.engine.paused) resumeGame();
+    else {
       state.engine.pause();
       dom.modalPause.classList.remove('hidden');
     }
@@ -527,7 +642,9 @@
     dom.modalPause.classList.add('hidden');
     dom.modalResult.classList.add('hidden');
     dom.game.classList.add('hidden');
-    dom.lobby.classList.remove('hidden');
+    if (state.isMobile) dom.lobbyMobile.classList.remove('hidden');
+    else dom.lobbyDesktop.classList.remove('hidden');
+    renderTracks(state.tracks);
     updateBestDisplay();
   }
 
@@ -538,7 +655,7 @@
     document.getElementById('res-grade').textContent = grade;
     document.getElementById('res-status-pill').textContent = res.failed ? 'STAGE FAILED' : 'STAGE CLEAR';
     document.getElementById('res-title').textContent = track.title;
-    document.getElementById('res-sub').textContent = `${state.mode === 'taiko' ? 'Taiko' : 'Muse Dash'} • ${state.difficulty.toUpperCase()} • ${chart.bpm} BPM`;
+    document.getElementById('res-sub').textContent = `${state.difficulty.toUpperCase()} • ${chart.bpm} BPM`;
     document.getElementById('res-new-best').classList.toggle('hidden', !isNewBest);
 
     document.getElementById('res-score').textContent = res.score.toLocaleString();
@@ -557,6 +674,7 @@
   let calibDeltas = [];
 
   function openSettings() {
+    document.getElementById('inp-dsp-preset').value = state.settings.dspPreset;
     document.getElementById('inp-offset').value = state.settings.offsetMs;
     document.getElementById('val-offset').textContent = `${state.settings.offsetMs} ms`;
     document.getElementById('inp-speed').value = state.settings.noteSpeed;
@@ -579,11 +697,16 @@
   }
 
   function setupSettingsControls() {
+    const selDsp = document.getElementById('inp-dsp-preset');
     const inpOffset = document.getElementById('inp-offset');
     const inpSpeed = document.getElementById('inp-speed');
     const inpMvol = document.getElementById('inp-mvol');
     const inpSvol = document.getElementById('inp-svol');
 
+    selDsp.onchange = () => {
+      syncDspUI(selDsp.value);
+      saveSettings();
+    };
     inpOffset.oninput = () => {
       state.settings.offsetMs = Number(inpOffset.value);
       document.getElementById('val-offset').textContent = `${state.settings.offsetMs} ms`;
@@ -639,13 +762,12 @@
       btnTap.classList.remove('hidden');
       calibStatus.textContent = 'Ikuti bunyi ketukan... (0/8)';
 
-      const intervalMs = 500; // 120 BPM
       const fireBeat = () => {
         calibBeatTimes.push(performance.now());
         global.soundEngine.playSfx('tick');
       };
       fireBeat();
-      calibTimer = setInterval(fireBeat, intervalMs);
+      calibTimer = setInterval(fireBeat, 500);
     };
 
     btnTap.onclick = () => {
@@ -656,9 +778,7 @@
         const d = now - bt;
         if (Math.abs(d) < Math.abs(closestDelta)) closestDelta = d;
       }
-      if (Math.abs(closestDelta) < 250) {
-        calibDeltas.push(closestDelta);
-      }
+      if (Math.abs(closestDelta) < 250) calibDeltas.push(closestDelta);
       calibStatus.textContent = `Tap tercatat (${calibDeltas.length}/8)`;
       if (calibDeltas.length >= 8) {
         const avg = Math.round(calibDeltas.reduce((a, b) => a + b, 0) / calibDeltas.length / 5) * 5;
@@ -729,9 +849,7 @@
     if (base && !base.includes('localhost') && !base.includes('127.0.0.1')) {
       return `${base}/download/AuraBeat.apk`;
     }
-    if (serverApkUrl && /^https?:\/\//i.test(serverApkUrl)) {
-      return serverApkUrl;
-    }
+    if (serverApkUrl && /^https?:\/\//i.test(serverApkUrl)) return serverApkUrl;
     return base ? `${base}/download/AuraBeat.apk` : '/download/AuraBeat.apk';
   }
 
@@ -851,7 +969,6 @@
       return;
     }
 
-    // Web browser fallback
     try {
       const res = await fetch(`${getApiBase()}/api/app-version?_t=${Date.now()}`);
       if (res.ok) {
@@ -869,4 +986,3 @@
 
   document.addEventListener('DOMContentLoaded', init);
 })(window);
-

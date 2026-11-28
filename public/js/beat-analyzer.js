@@ -1,44 +1,69 @@
 /**
- * AuraBeat DSP Beat Analyzer & Auto-Chart Generator
- * Analyzes Web Audio AudioBuffer using Radix-2 FFT + 3-band spectral flux
- * to generate playable Taiko no Tatsujin & Muse Dash charts client-side.
+ * AuraBeat DSP Beat Analyzer & Auto-Chart Generator v2
+ * Uses Log-Compressed 4-Band Spectral Flux, 3-point parabolic onset interpolation,
+ * BPM octave normalization, beat-grid phase alignment, and true Easy/Medium/Hard quantization.
  */
 (function (global) {
   'use strict';
 
-  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v1';
-  const CACHE_PREFIX = 'aurabeat_chart_v1_';
+  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v2';
+  const CACHE_PREFIX = 'aurabeat_chart_v2_';
   const MAX_CACHED_CHARTS = 40;
 
   const DIFFICULTY_PRESETS = {
     easy: {
-      minGap: 0.34,
-      thresholdMult: 1.72,
-      maxNPS: 3.0,
-      bigChance: 0.08,
-      doubleGap: 999,
-      allowDrumroll: false,
-      allowMash: false
+      subdiv: 1,
+      minGapFloor: 0.40,
+      beatGapRatio: 0.90,
+      thresholdMult: 1.05,
+      maxNPS: 2.2,
+      maxStep: 0.14,
+      arSec: 1.35,
+      circleRadius: 42,
+      perfectMs: 75,
+      goodMs: 140,
+      allowSlider: false,
+      allowDouble: false,
+      allowClimax: false,
+      spinRotations: 2
     },
-    normal: {
-      minGap: 0.19,
-      thresholdMult: 1.24,
-      maxNPS: 5.5,
-      bigChance: 0.10,
-      doubleGap: 2.6,
-      allowDrumroll: true,
-      allowMash: true
+    medium: {
+      subdiv: 0.5,
+      minGapFloor: 0.21,
+      beatGapRatio: 0.45,
+      thresholdMult: 1.15,
+      maxNPS: 4.6,
+      maxStep: 0.23,
+      arSec: 1.05,
+      circleRadius: 36,
+      perfectMs: 55,
+      goodMs: 110,
+      allowSlider: true,
+      allowDouble: true,
+      allowClimax: true,
+      spinRotations: 3
     },
     hard: {
-      minGap: 0.115,
-      thresholdMult: 0.88,
-      maxNPS: 9.0,
-      bigChance: 0.12,
-      doubleGap: 1.8,
-      allowDrumroll: true,
-      allowMash: true
+      subdiv: 0.25,
+      minGapFloor: 0.115,
+      beatGapRatio: 0.23,
+      thresholdMult: 0.82,
+      maxNPS: 8.2,
+      maxStep: 0.34,
+      arSec: 0.85,
+      circleRadius: 31,
+      perfectMs: 42,
+      goodMs: 90,
+      allowSlider: true,
+      allowDouble: true,
+      allowClimax: true,
+      spinRotations: 5
     }
   };
+
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
 
   class BeatAnalyzer {
     constructor() {
@@ -133,7 +158,7 @@
     }
 
     /**
-     * Extract spectral flux & RMS energy features once per AudioBuffer.
+     * Extract log-compressed 4-band spectral flux, BPM, and aligned beat phase.
      */
     analyzeAudioBuffer(audioBuffer) {
       const sampleRate = audioBuffer.sampleRate || 44100;
@@ -144,14 +169,16 @@
       const numFrames = Math.max(1, Math.floor((mono.length - N) / hop) + 1);
 
       const binHz = sampleRate / N;
-      const lowStart = Math.max(1, Math.floor(40 / binHz));
-      const lowEnd = Math.max(lowStart + 1, Math.floor(220 / binHz));
-      const midEnd = Math.max(lowEnd + 1, Math.floor(2500 / binHz));
-      const highEnd = Math.min((N >> 1) - 1, Math.floor(12000 / binHz));
+      const b40 = Math.max(1, Math.floor(40 / binHz));
+      const b160 = Math.max(b40 + 1, Math.floor(160 / binHz));
+      const b700 = Math.max(b160 + 1, Math.floor(700 / binHz));
+      const b3000 = Math.max(b700 + 1, Math.floor(3000 / binHz));
+      const b12000 = Math.min((N >> 1) - 1, Math.floor(12000 / binHz));
 
-      const lowFlux = new Float32Array(numFrames);
-      const midFlux = new Float32Array(numFrames);
-      const highFlux = new Float32Array(numFrames);
+      const subBass = new Float32Array(numFrames);
+      const lowMid = new Float32Array(numFrames);
+      const midVocal = new Float32Array(numFrames);
+      const highAir = new Float32Array(numFrames);
       const totalFlux = new Float32Array(numFrames);
       const energy = new Float32Array(numFrames);
 
@@ -159,8 +186,13 @@
       const real = new Float32Array(N);
       const imag = new Float32Array(N);
       const mag = new Float32Array(N >> 1);
-      const prevMag = new Float32Array(N >> 1);
+      const prevLog = new Float32Array(N >> 1);
       const win = this.hannWindow;
+
+      const subCount = Math.max(1, b160 - b40 + 1);
+      const lowMidCount = Math.max(1, b700 - b160);
+      const midCount = Math.max(1, b3000 - b700);
+      const highCount = Math.max(1, b12000 - b3000);
 
       for (let f = 0; f < numFrames; f++) {
         const offset = f * hop;
@@ -174,37 +206,55 @@
 
         this._fftMagnitude(frame, real, imag, mag);
 
-        let lf = 0;
-        let mf = 0;
-        let hf = 0;
-        for (let b = lowStart; b <= highEnd; b++) {
-          const diff = mag[b] - prevMag[b];
+        let fSub = 0;
+        let fLowMid = 0;
+        let fMid = 0;
+        let fHigh = 0;
+        for (let b = b40; b <= b12000; b++) {
+          const lm = Math.log(1 + 10 * mag[b]);
+          const diff = lm - prevLog[b];
           if (diff > 0) {
-            if (b <= lowEnd) lf += diff;
-            else if (b <= midEnd) mf += diff;
-            else hf += diff;
+            if (b <= b160) fSub += diff;
+            else if (b <= b700) fLowMid += diff;
+            else if (b <= b3000) fMid += diff;
+            else fHigh += diff;
           }
-          prevMag[b] = mag[b];
+          prevLog[b] = lm;
         }
 
-        lowFlux[f] = lf;
-        midFlux[f] = mf;
-        highFlux[f] = hf;
-        totalFlux[f] = lf * 1.25 + mf * 1.0 + hf * 0.85;
+        // Normalize per-band flux by sqrt(binCount) so bass (few bins) and treble (many bins) balance fairly
+        const nSub = fSub / Math.sqrt(subCount);
+        const nLowMid = fLowMid / Math.sqrt(lowMidCount);
+        const nMid = fMid / Math.sqrt(midCount);
+        const nHigh = fHigh / Math.sqrt(highCount);
+
+        subBass[f] = nSub;
+        lowMid[f] = nLowMid;
+        midVocal[f] = nMid;
+        highAir[f] = nHigh;
+        totalFlux[f] = nSub * 1.35 + nLowMid * 1.15 + nMid * 1.0 + nHigh * 0.85;
       }
 
       const fps = sampleRate / hop;
+      const halfFrameSec = (N * 0.5) / sampleRate;
       const bpm = this._estimateBpm(totalFlux, fps);
+      const beatPeriod = 60 / bpm;
+      const beatOffset = this._estimateBeatOffset(subBass, lowMid, totalFlux, fps, halfFrameSec, beatPeriod);
 
       return {
         sampleRate,
         duration,
         fps,
+        hop,
+        halfFrameSec,
         numFrames,
         bpm,
-        lowFlux,
-        midFlux,
-        highFlux,
+        beatPeriod,
+        beatOffset,
+        subBass,
+        lowMid,
+        midVocal,
+        highAir,
         totalFlux,
         energy
       };
@@ -212,13 +262,11 @@
 
     _estimateBpm(flux, fps) {
       const len = flux.length;
-      if (len < Math.floor(fps * 6)) return 120;
+      if (len < Math.floor(fps * 5)) return 120;
 
-      // Use up to middle 60 seconds for stable BPM estimation
       const maxSamples = Math.min(len, Math.floor(fps * 60));
       const startFrame = Math.floor((len - maxSamples) / 2);
 
-      // Mean-subtract flux
       let mean = 0;
       for (let i = 0; i < maxSamples; i++) mean += flux[startFrame + i];
       mean /= maxSamples;
@@ -235,9 +283,19 @@
         for (let i = 0; i < limit; i++) {
           corr += (flux[startFrame + i] - mean) * (flux[startFrame + i + lag] - mean);
         }
-        // Gentle bias toward 105-150 BPM rhythm sweet spot
+        // Check harmonic half-lag reinforcement for stronger octave confidence
+        const doubleLag = lag * 2;
+        if (doubleLag < maxSamples >> 1) {
+          let corr2 = 0;
+          const lim2 = maxSamples - doubleLag;
+          for (let i = 0; i < lim2; i++) {
+            corr2 += (flux[startFrame + i] - mean) * (flux[startFrame + i + doubleLag] - mean);
+          }
+          corr += corr2 * 0.35;
+        }
+
         const candBpm = (60 * fps) / lag;
-        const bias = 1 - Math.abs(candBpm - 128) * 0.0012;
+        const bias = 1 - Math.abs(candBpm - 126) * 0.001;
         const weighted = corr * bias;
         if (weighted > bestCorr) {
           bestCorr = weighted;
@@ -246,18 +304,49 @@
       }
 
       let bpm = Math.round((60 * fps) / bestLag);
-      if (!Number.isFinite(bpm) || bpm < 60 || bpm > 220) bpm = 120;
-      return bpm;
+      if (!Number.isFinite(bpm) || bpm <= 0) return 120;
+      while (bpm < 85) bpm *= 2;
+      while (bpm > 175) bpm /= 2;
+      return Math.round(bpm);
+    }
+
+    _estimateBeatOffset(subBass, lowMid, totalFlux, fps, halfFrameSec, beatPeriod) {
+      const bins = 32;
+      let bestPhase = 0;
+      let bestScore = -Infinity;
+      const numFrames = totalFlux.length;
+
+      for (let b = 0; b < bins; b++) {
+        const phase = (b / bins) * beatPeriod;
+        let score = 0;
+        const maxT = (numFrames / fps) + halfFrameSec;
+        for (let t = phase + 0.5; t < maxT - 0.5; t += beatPeriod) {
+          const f = Math.round((t - halfFrameSec) * fps);
+          if (f >= 1 && f < numFrames - 1) {
+            const weightAt = (idx) => subBass[idx] * 2.0 + lowMid[idx] * 1.2 + totalFlux[idx] * 0.5;
+            score += weightAt(f) + 0.5 * (weightAt(f - 1) + weightAt(f + 1));
+          }
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestPhase = phase;
+        }
+      }
+      return Math.round(bestPhase * 1000) / 1000;
     }
 
     _pickPeaks(features, difficulty) {
-      const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.normal;
-      const { totalFlux, lowFlux, midFlux, highFlux, energy, fps, numFrames, duration } = features;
+      const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
+      const {
+        totalFlux, subBass, lowMid, midVocal, highAir,
+        energy, fps, halfFrameSec, numFrames, duration,
+        beatPeriod, beatOffset
+      } = features;
 
+      const minGap = Math.max(preset.minGapFloor, beatPeriod * preset.beatGapRatio);
       const halfWin = Math.max(12, Math.round(0.35 * fps));
       const rawPeaks = [];
 
-      // Prefix sums for O(N) local mean and variance
       const pSum = new Float64Array(numFrames + 1);
       const pSqSum = new Float64Array(numFrames + 1);
       for (let i = 0; i < numFrames; i++) {
@@ -267,11 +356,18 @@
       }
 
       for (let i = 2; i < numFrames - 2; i++) {
-        const time = i / fps;
-        if (time < 0.65 || time > duration - 1.25) continue;
-
         const v = totalFlux[i];
         if (v < totalFlux[i - 1] || v <= totalFlux[i + 1]) continue;
+
+        // 3-point parabolic sub-frame peak interpolation
+        const y0 = totalFlux[i - 1];
+        const y1 = v;
+        const y2 = totalFlux[i + 1];
+        const denom = y0 - 2 * y1 + y2;
+        const shift = denom !== 0 ? clamp(0.5 * (y0 - y2) / denom, -0.5, 0.5) : 0;
+
+        let time = ((i + shift) / fps) + halfFrameSec;
+        if (time < 0.7 || time > duration - 1.2) continue;
 
         const lo = Math.max(0, i - halfWin);
         const hi = Math.min(numFrames - 1, i + halfWin);
@@ -281,25 +377,45 @@
         const std = Math.sqrt(Math.max(0, sqMean - mean * mean));
 
         const threshold = mean + std * preset.thresholdMult;
-        if (v > threshold && energy[i] > 0.012) {
+        if (v > threshold && energy[i] > 0.01) {
+          // Gentle beat-grid quantization within +/-36ms of nearest allowed beat subdivision
+          const stepSec = beatPeriod * preset.subdiv;
+          const nearestSlot = Math.round((time - beatOffset) / stepSec) * stepSec + beatOffset;
+          if (Math.abs(time - nearestSlot) <= 0.036 && nearestSlot >= 0.65) {
+            time = nearestSlot;
+          }
+
           const strength = (v - mean) / Math.max(1e-5, std);
           rawPeaks.push({
             frame: i,
             time: Math.round(time * 1000) / 1000,
             strength,
-            low: lowFlux[i],
-            midHigh: midFlux[i] + highFlux[i],
+            lowBand: subBass[i] + lowMid[i] * 0.75,
+            highBand: midVocal[i] + highAir[i] * 1.15,
             energy: energy[i]
           });
         }
       }
 
-      // Enforce minGap (keep strongest peak within minGap) and sliding 1s maxNPS cap
+      // Enforce minGap (prefer stronger onset; on Easy prefer on-beat groove over offbeat hi-hats)
       const filtered = [];
+      const beatDist = (t) => {
+        const rem = Math.abs(((t - beatOffset) % beatPeriod + beatPeriod) % beatPeriod);
+        return Math.min(rem, beatPeriod - rem);
+      };
       for (const pk of rawPeaks) {
         if (filtered.length > 0) {
           const prev = filtered[filtered.length - 1];
-          if (pk.time - prev.time < preset.minGap) {
+          if (pk.time - prev.time < minGap) {
+            if (difficulty === 'easy') {
+              const prevOnBeat = beatDist(prev.time) <= 0.045;
+              const pkOnBeat = beatDist(pk.time) <= 0.045;
+              if (prevOnBeat && !pkOnBeat) continue;
+              if ((!prevOnBeat && pkOnBeat) || pk.strength > prev.strength) {
+                filtered[filtered.length - 1] = pk;
+              }
+              continue;
+            }
             if (pk.strength > prev.strength) {
               filtered[filtered.length - 1] = pk;
             }
@@ -309,7 +425,7 @@
         filtered.push(pk);
       }
 
-      // Enforce maxNPS per 1.0s rolling window
+      // Enforce maxNPS over rolling 1.0s window
       const paced = [];
       for (const pk of filtered) {
         let countInSec = 0;
@@ -320,7 +436,6 @@
         if (countInSec < preset.maxNPS) {
           paced.push(pk);
         } else {
-          // Replace weakest recent note if this one is significantly stronger
           let weakestIdx = -1;
           let minS = pk.strength;
           for (let k = paced.length - 1; k >= 0; k--) {
@@ -330,7 +445,7 @@
               weakestIdx = k;
             }
           }
-          if (weakestIdx !== -1 && pk.strength > minS * 1.25) {
+          if (weakestIdx !== -1 && pk.strength > minS * 1.2) {
             paced.splice(weakestIdx, 1);
             paced.push(pk);
           }
@@ -340,26 +455,26 @@
       return paced;
     }
 
-    _findClimaxWindows(features, minSpacingSec, maxWindows, minEnergyScale = 1.28) {
-      const { energy, fps, numFrames, duration } = features;
+    _findClimaxWindows(features, minSpacingSec, maxWindows, minEnergyScale = 1.32) {
+      const { energy, fps, halfFrameSec, numFrames, duration } = features;
       let avgEnergy = 0;
       for (let i = 0; i < numFrames; i++) avgEnergy += energy[i];
       avgEnergy /= Math.max(1, numFrames);
 
       const windows = [];
-      const winFrames = Math.round(1.6 * fps);
-      const step = Math.round(0.4 * fps);
+      const winFrames = Math.round(1.8 * fps);
+      const step = Math.round(0.45 * fps);
 
-      for (let f = Math.round(10 * fps); f < numFrames - winFrames - Math.round(4 * fps); f += step) {
+      for (let f = Math.round(12 * fps); f < numFrames - winFrames - Math.round(4 * fps); f += step) {
         let sum = 0;
         for (let j = 0; j < winFrames; j++) sum += energy[f + j];
         const meanE = sum / winFrames;
-        const t = f / fps;
-        if (meanE > avgEnergy * minEnergyScale && t < duration - 4) {
+        const t = (f / fps) + halfFrameSec;
+        if (meanE > avgEnergy * minEnergyScale && t < duration - 4.5) {
           if (windows.length === 0 || t - windows[windows.length - 1].startTime >= minSpacingSec) {
             windows.push({
               startTime: Math.round(t * 1000) / 1000,
-              endTime: Math.round((t + 1.5) * 1000) / 1000,
+              endTime: Math.round((t + 1.9) * 1000) / 1000,
               energy: meanE
             });
             if (windows.length >= maxWindows) break;
@@ -369,72 +484,119 @@
       return windows;
     }
 
-    generateTaikoChart(features, difficulty = 'normal') {
-      const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.normal;
+    /**
+     * Laptop Mouse-Cursor Rhythm Chart Generator (Circles + Curved Sliders + Climax Spinners)
+     */
+    generateCursorChart(features, difficulty = 'medium') {
+      const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
       const peaks = this._pickPeaks(features, difficulty);
+      const { energy, fps } = features;
 
-      // Determine strength threshold for big notes (top ~10%)
-      const sortedStrengths = peaks.map(p => p.strength).sort((a, b) => b - a);
-      const bigIdx = Math.max(0, Math.floor(sortedStrengths.length * preset.bigChance) - 1);
-      const bigThresh = sortedStrengths[bigIdx] || 999;
-
-      let consecutiveSame = 0;
-      let lastColor = null;
-      let lastBigTime = -10;
+      let curX = 0.5;
+      let curY = 0.5;
+      let flowAngle = 0.35;
+      let comboGroup = 0;
+      let comboNum = 1;
+      let lastEndTime = -1;
       const notes = [];
+
+      const stepPos = (dt, strength, isHigh) => {
+        const dtScale = clamp(dt / 0.35, 0.45, 1.35);
+        const dist = clamp(preset.maxStep * (0.55 + Math.min(0.45, strength * 0.12)) * dtScale, 0.07, preset.maxStep);
+        // Smooth organic arc turning; sharper curves on high-band accents
+        flowAngle += (isHigh ? 0.52 : -0.34) + Math.sin(notes.length * 0.7) * 0.25;
+        let nx = curX + Math.cos(flowAngle) * dist;
+        let ny = curY + Math.sin(flowAngle) * dist;
+
+        if (nx < 0.16 || nx > 0.84) {
+          flowAngle = Math.PI - flowAngle;
+          nx = clamp(nx, 0.16, 0.84);
+        }
+        if (ny < 0.20 || ny > 0.80) {
+          flowAngle = -flowAngle;
+          ny = clamp(ny, 0.20, 0.80);
+        }
+        curX = Math.round(nx * 1000) / 1000;
+        curY = Math.round(ny * 1000) / 1000;
+        return { x: curX, y: curY };
+      };
 
       for (let i = 0; i < peaks.length; i++) {
         const pk = peaks[i];
-        let isDon = pk.low * 1.15 >= pk.midHigh;
+        if (pk.time < lastEndTime + 0.16) continue;
 
-        // Rhythmic playability guard: avoid monotonous 5+ identical notes in a row
-        const color = isDon ? 'don' : 'ka';
-        if (color === lastColor) {
-          consecutiveSame++;
-          if (consecutiveSame >= 4) {
-            isDon = !isDon;
-            consecutiveSame = 0;
-          }
-        } else {
-          consecutiveSame = 0;
+        const dt = i > 0 ? (pk.time - peaks[i - 1].time) : 0.4;
+        if (dt > 0.72 || comboNum > 6) {
+          comboGroup = (comboGroup + 1) % 4;
+          comboNum = 1;
         }
-        const finalColor = isDon ? 'don' : 'ka';
-        lastColor = finalColor;
 
-        let type = finalColor;
-        if (pk.strength >= bigThresh && pk.time - lastBigTime >= 3.5) {
-          type = isDon ? 'big_don' : 'big_ka';
-          lastBigTime = pk.time;
+        const pos = stepPos(dt, pk.strength, pk.highBand > pk.lowBand);
+        const nextPk = peaks[i + 1];
+        const gapToNext = nextPk ? (nextPk.time - pk.time) : 1.5;
+
+        // Curved Slider on sustained energy when gap permits
+        if (preset.allowSlider && gapToNext >= 0.62 && pk.energy > 0.038) {
+          const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.38 * fps));
+          if (energy[checkFrame] >= pk.energy * 0.74) {
+            const slideDur = clamp(gapToNext - 0.20, 0.45, 1.15);
+            const endTime = Math.round((pk.time + slideDur) * 1000) / 1000;
+            const endPos = stepPos(slideDur, pk.strength, true);
+            const midX = (pos.x + endPos.x) * 0.5;
+            const midY = (pos.y + endPos.y) * 0.5;
+            const perpAngle = Math.atan2(endPos.y - pos.y, endPos.x - pos.x) + Math.PI * 0.5;
+            const curveAmt = 0.08 * (notes.length % 2 === 0 ? 1 : -1);
+            const cx = clamp(Math.round((midX + Math.cos(perpAngle) * curveAmt) * 1000) / 1000, 0.14, 0.86);
+            const cy = clamp(Math.round((midY + Math.sin(perpAngle) * curveAmt) * 1000) / 1000, 0.18, 0.82);
+
+            lastEndTime = endTime;
+            notes.push({
+              id: notes.length + 1,
+              type: 'slider',
+              time: pk.time,
+              endTime,
+              x: pos.x,
+              y: pos.y,
+              cx,
+              cy,
+              ex: endPos.x,
+              ey: endPos.y,
+              comboGroup,
+              comboNum: comboNum++
+            });
+            continue;
+          }
         }
 
         notes.push({
-          id: i + 1,
+          id: notes.length + 1,
+          type: 'circle',
           time: pk.time,
-          type,
-          hit: false,
-          judged: false
+          x: pos.x,
+          y: pos.y,
+          comboGroup,
+          comboNum: comboNum++
         });
       }
 
-      // Inject 1-3 drumroll windows in normal/hard
-      if (preset.allowDrumroll && features.duration > 35) {
-        const maxRolls = difficulty === 'hard' ? 3 : 2;
-        const rolls = this._findClimaxWindows(features, 22, maxRolls, 1.32);
-        for (const r of rolls) {
-          // Remove notes overlapping the drumroll window + small buffer
+      // Climax Spinners in Medium / Hard
+      if (preset.allowClimax && features.duration > 38) {
+        const maxSpins = difficulty === 'hard' ? 2 : 1;
+        const climaxes = this._findClimaxWindows(features, 30, maxSpins, 1.36);
+        for (const c of climaxes) {
           for (let j = notes.length - 1; j >= 0; j--) {
-            if (notes[j].time >= r.startTime - 0.12 && notes[j].time <= r.endTime + 0.18) {
+            if (notes[j].time >= c.startTime - 0.18 && notes[j].time <= c.endTime + 0.25) {
               notes.splice(j, 1);
             }
           }
           notes.push({
-            id: Date.now() + Math.random(),
-            time: r.startTime,
-            endTime: r.endTime,
-            type: 'drumroll',
-            rollHits: 0,
-            hit: false,
-            judged: false
+            id: notes.length + 1,
+            type: 'spinner',
+            time: c.startTime,
+            endTime: c.endTime,
+            x: 0.5,
+            y: 0.5,
+            rotationsRequired: preset.spinRotations
           });
         }
       }
@@ -443,16 +605,24 @@
       notes.forEach((n, idx) => { n.id = idx + 1; });
 
       return {
-        mode: 'taiko',
+        mode: 'cursor',
         difficulty,
         bpm: features.bpm,
+        beatOffset: features.beatOffset,
         duration: features.duration,
+        arSec: preset.arSec,
+        circleRadius: preset.circleRadius,
+        perfectMs: preset.perfectMs,
+        goodMs: preset.goodMs,
         notes
       };
     }
 
-    generateMuseDashChart(features, difficulty = 'normal') {
-      const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.normal;
+    /**
+     * Mobile Landscape Muse Dash Chart Generator (2-Lane Air/Ground + Hold + Double + Boss Mash)
+     */
+    generateMuseDashChart(features, difficulty = 'medium') {
+      const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
       const peaks = this._pickPeaks(features, difficulty);
       const { energy, fps } = features;
 
@@ -470,7 +640,7 @@
         if (pk.time < lastHoldEnd + 0.14) continue;
 
         // Lane 0 = Air (Upper), Lane 1 = Ground (Lower)
-        let lane = pk.low * 1.1 >= pk.midHigh ? 1 : 0;
+        let lane = pk.lowBand * 1.1 >= pk.highBand ? 1 : 0;
         if (lane === lastLane) {
           sameLaneCount++;
           if (sameLaneCount >= 4) {
@@ -482,37 +652,19 @@
         }
         lastLane = lane;
 
-        // Check for Double note (simultaneous Air + Ground) on strong accents
-        if (difficulty !== 'easy' && pk.strength >= doubleThresh && pk.time - lastDoubleTime >= preset.doubleGap) {
+        if (preset.allowDouble && pk.strength >= doubleThresh && pk.time - lastDoubleTime >= (difficulty === 'hard' ? 1.8 : 2.6)) {
           lastDoubleTime = pk.time;
-          notes.push({
-            id: notes.length + 1,
-            time: pk.time,
-            lane: 0,
-            type: 'double',
-            pairLane: 1,
-            hit: false,
-            judged: false
-          });
-          notes.push({
-            id: notes.length + 2,
-            time: pk.time,
-            lane: 1,
-            type: 'double',
-            pairLane: 0,
-            hit: false,
-            judged: false
-          });
+          notes.push({ id: notes.length + 1, time: pk.time, lane: 0, type: 'double' });
+          notes.push({ id: notes.length + 2, time: pk.time, lane: 1, type: 'double' });
           continue;
         }
 
-        // Check for Hold note if energy stays elevated and next peak is > 0.65s away
         const nextPk = peaks[i + 1];
         const gapToNext = nextPk ? (nextPk.time - pk.time) : 2.0;
-        if (gapToNext >= 0.72 && pk.energy > 0.045) {
-          const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.45 * fps));
-          if (energy[checkFrame] >= pk.energy * 0.78) {
-            const holdDur = Math.min(1.25, Math.max(0.55, gapToNext - 0.22));
+        if (preset.allowSlider && gapToNext >= 0.70 && pk.energy > 0.042) {
+          const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.42 * fps));
+          if (energy[checkFrame] >= pk.energy * 0.76) {
+            const holdDur = clamp(gapToNext - 0.22, 0.50, 1.25);
             const endTime = Math.round((pk.time + holdDur) * 1000) / 1000;
             lastHoldEnd = endTime;
             notes.push({
@@ -520,11 +672,7 @@
               time: pk.time,
               endTime,
               lane,
-              type: 'hold',
-              holding: false,
-              completed: false,
-              hit: false,
-              judged: false
+              type: 'hold'
             });
             continue;
           }
@@ -534,19 +682,16 @@
           id: notes.length + 1,
           time: pk.time,
           lane,
-          type: 'normal',
-          hit: false,
-          judged: false
+          type: 'normal'
         });
       }
 
-      // Inject 1-2 Mash Boss sequences in normal/hard
-      if (preset.allowMash && features.duration > 40) {
+      if (preset.allowClimax && features.duration > 40) {
         const maxMash = difficulty === 'hard' ? 2 : 1;
         const climaxes = this._findClimaxWindows(features, 28, maxMash, 1.38);
         for (const c of climaxes) {
           for (let j = notes.length - 1; j >= 0; j--) {
-            if (notes[j].time >= c.startTime - 0.15 && notes[j].time <= c.endTime + 0.22) {
+            if (notes[j].time >= c.startTime - 0.16 && notes[j].time <= c.endTime + 0.22) {
               notes.splice(j, 1);
             }
           }
@@ -556,22 +701,22 @@
             endTime: c.endTime,
             lane: 0,
             type: 'mash',
-            hits: 0,
-            hitsRequired: difficulty === 'hard' ? 14 : 9,
-            hit: false,
-            judged: false
+            hitsRequired: difficulty === 'hard' ? 14 : 9
           });
         }
       }
 
-      notes.sort((a, b) => a.time - b.time || a.lane - b.lane);
+      notes.sort((a, b) => a.time - b.time || (a.lane || 0) - (b.lane || 0));
       notes.forEach((n, idx) => { n.id = idx + 1; });
 
       return {
         mode: 'musedash',
         difficulty,
         bpm: features.bpm,
+        beatOffset: features.beatOffset,
         duration: features.duration,
+        perfectMs: preset.perfectMs,
+        goodMs: preset.goodMs,
         notes
       };
     }
@@ -583,16 +728,6 @@
         if (!raw) return null;
         const chart = JSON.parse(raw);
         if (chart && Array.isArray(chart.notes) && chart.notes.length > 0) {
-          // Reset runtime flags
-          chart.notes = chart.notes.map(n => ({
-            ...n,
-            hit: false,
-            judged: false,
-            holding: false,
-            completed: false,
-            rollHits: 0,
-            hits: 0
-          }));
           return chart;
         }
       } catch (e) {}
@@ -618,13 +753,10 @@
         }
         localStorage.setItem(CACHE_INDEX_KEY, JSON.stringify(index));
         localStorage.setItem(key, JSON.stringify(chart));
-      } catch (e) {
-        // Ignore quota exceeded gracefully
-      }
+      } catch (e) {}
     }
   }
 
   global.BeatAnalyzer = BeatAnalyzer;
   global.beatAnalyzer = new BeatAnalyzer();
 })(window);
-

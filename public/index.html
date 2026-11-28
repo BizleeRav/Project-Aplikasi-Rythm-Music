@@ -7,16 +7,19 @@
   <link rel="icon" type="image/png" href="/icons/icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Outfit:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/css/style.css" />
 </head>
 <body>
-  <!-- Custom Electron Titlebar (auto-shown in Electron) -->
+  <!-- Ambient Blurred Cover Art Backdrop -->
+  <div id="ambient-bg" class="ambient-bg"></div>
+
+  <!-- Custom Electron Titlebar (auto-shown in Electron Desktop) -->
   <header id="electron-titlebar" class="titlebar hidden">
     <div class="titlebar-brand">
       <img src="/icons/icon.png" alt="AuraBeat" class="titlebar-icon" />
       <span>AuraBeat</span>
-      <span class="badge-pill">YT Music Rhythm</span>
+      <span class="badge-pill">Hi-Fi Cursor Rhythm</span>
     </div>
     <div class="titlebar-controls">
       <button id="btn-win-min" class="win-btn" title="Minimize">&#x2013;</button>
@@ -25,87 +28,152 @@
     </div>
   </header>
 
-  <!-- SONG SELECT SCREEN -->
-  <main id="screen-lobby" class="lobby-shell">
-    <section class="lobby-left">
-      <div class="lobby-topbar">
-        <div class="brand-lockup">
-          <img src="/icons/icon.png" alt="AuraBeat" class="brand-logo" />
-          <div>
-            <h1>Aura<span>Beat</span></h1>
-            <p class="subtitle">YT Music Auto-Beatmap Arcade</p>
-          </div>
-        </div>
-        <div class="topbar-actions">
-          <label class="btn btn-ghost btn-sm upload-label" title="Mainkan file MP3/WAV/OGG lokal">
-            <span>+ MP3 Lokal</span>
-            <input type="file" id="local-file-input" accept="audio/*" hidden />
-          </label>
-          <button id="btn-open-settings" class="btn btn-ghost btn-sm">Pengaturan</button>
+  <input type="file" id="local-file-input" accept="audio/*" hidden />
+
+  <!-- =========================================================
+       DESKTOP LOBBY (Simple, Neat, Elegant — Mouse Cursor Mode)
+       ========================================================= -->
+  <main id="lobby-desktop" class="desktop-shell">
+    <aside class="desk-sidebar">
+      <div class="brand-lockup">
+        <img src="/icons/icon.png" alt="AuraBeat" class="brand-logo" />
+        <div>
+          <h1>Aura<span>Beat</span></h1>
+          <p class="subtitle">YT Music Studio</p>
         </div>
       </div>
 
-      <form id="search-form" class="search-bar">
-        <input id="search-input" type="text" placeholder="Cari lagu atau artis di YouTube Music (misal: YOASOBI Idol, Ado, Alan Walker)..." autocomplete="off" />
+      <div class="side-section">
+        <span class="side-label">Katalog Lagu</span>
+        <nav id="desk-genre-list" class="side-nav">
+          <button class="nav-item active" data-genre="anime">Anime Hits</button>
+          <button class="nav-item" data-genre="jpop">J-Pop</button>
+          <button class="nav-item" data-genre="kpop">K-Pop</button>
+          <button class="nav-item" data-genre="edm">Electronic / EDM</button>
+          <button class="nav-item" data-genre="vocaloid">Vocaloid</button>
+          <button class="nav-item" data-genre="rock">J-Rock / Rock</button>
+          <button class="nav-item" data-genre="indo">Indonesia</button>
+          <button class="nav-item" data-genre="hits">Global Pop</button>
+        </nav>
+      </div>
+
+      <div class="side-section">
+        <span class="side-label">AuraSound DSP</span>
+        <div id="desk-dsp-pills" class="dsp-grid">
+          <button class="dsp-chip active" data-preset="dolby">Dolby</button>
+          <button class="dsp-chip" data-preset="nahimic">Nahimic</button>
+          <button class="dsp-chip" data-preset="bassHeavy">Bass+</button>
+          <button class="dsp-chip" data-preset="vocal">Vocal</button>
+          <button class="dsp-chip" data-preset="electronic">EDM</button>
+          <button class="dsp-chip" data-preset="flat">Flat</button>
+        </div>
+      </div>
+
+      <div class="side-footer">
+        <button id="btn-desk-local" class="btn btn-ghost btn-sm full-w">+ Audio Lokal</button>
+        <button id="btn-desk-settings" class="btn btn-ghost btn-sm full-w">Pengaturan</button>
+      </div>
+    </aside>
+
+    <section class="desk-main">
+      <form id="desk-search-form" class="search-bar">
+        <input id="desk-search-input" type="text" placeholder="Cari judul lagu atau artis di YouTube Music..." autocomplete="off" />
         <button type="submit" class="btn btn-primary btn-sm">Cari</button>
       </form>
 
-      <div class="genre-row" id="genre-tabs">
-        <button class="genre-pill active" data-genre="anime">Anime</button>
-        <button class="genre-pill" data-genre="jpop">J-Pop</button>
-        <button class="genre-pill" data-genre="kpop">K-Pop</button>
-        <button class="genre-pill" data-genre="edm">EDM</button>
-        <button class="genre-pill" data-genre="vocaloid">Vocaloid</button>
-        <button class="genre-pill" data-genre="rock">Rock</button>
-        <button class="genre-pill" data-genre="indo">Indo</button>
-        <button class="genre-pill" data-genre="hits">Global Hits</button>
-      </div>
-
-      <div id="track-list" class="track-list">
-        <div class="loading-hint">Memuat daftar lagu YouTube Music...</div>
+      <div id="desk-track-list" class="desk-track-list">
+        <div class="loading-hint">Memuat lagu YouTube Music...</div>
       </div>
     </section>
 
-    <aside class="lobby-right">
-      <div class="launch-card">
+    <aside class="desk-stage">
+      <div class="stage-card">
         <div class="cover-wrap">
-          <img id="sel-cover" src="/icons/icon.png" alt="Cover" />
-          <button id="btn-preview-toggle" class="preview-fab" title="Putar pratinjau lagu">▶ Preview</button>
+          <img id="desk-sel-cover" src="/icons/icon.png" alt="Cover" />
+          <button id="btn-desk-preview" class="preview-fab" type="button">▶ Preview</button>
         </div>
 
         <div class="sel-meta">
-          <h2 id="sel-title">Pilih Lagu</h2>
-          <p id="sel-artist">Cari atau klik lagu di sebelah kiri</p>
+          <h2 id="desk-sel-title">Pilih Lagu</h2>
+          <p id="desk-sel-artist">Klik lagu dari daftar</p>
           <div class="sel-stats">
-            <span id="sel-duration">0:00</span>
-            <span id="sel-best">Best: -</span>
-          </div>
-        </div>
-
-        <div class="selector-group">
-          <label>Mode Gameplay</label>
-          <div class="seg-control" id="mode-selector">
-            <button type="button" class="seg-btn" data-mode="taiko">Taiko (Laptop)</button>
-            <button type="button" class="seg-btn" data-mode="musedash">Muse Dash (HP)</button>
+            <span id="desk-sel-duration">0:00</span>
+            <span id="desk-sel-best">Best: -</span>
           </div>
         </div>
 
         <div class="selector-group">
           <label>Tingkat Kesulitan</label>
-          <div class="seg-control" id="diff-selector">
+          <div class="seg-control diff-selector">
             <button type="button" class="seg-btn" data-diff="easy">Easy</button>
-            <button type="button" class="seg-btn active" data-diff="normal">Normal</button>
+            <button type="button" class="seg-btn active" data-diff="medium">Medium</button>
             <button type="button" class="seg-btn" data-diff="hard">Hard</button>
           </div>
         </div>
 
-        <div class="controls-hint" id="mode-controls-hint">
-          Laptop Taiko: [F]/[J] Don (Merah) • [D]/[K] Ka (Biru)
+        <div class="controls-hint">
+          Arahkan <strong>Cursor Mouse</strong> ke lingkaran, klik atau tekan <strong>Z / X</strong> tepat di ketukan.
         </div>
 
-        <button id="btn-play" class="btn btn-play" disabled>MAIN SEKARANG</button>
+        <button id="btn-desk-play" class="btn btn-play" disabled>MULAI MAIN</button>
       </div>
     </aside>
+  </main>
+
+  <!-- =========================================================
+       MOBILE LANDSCAPE LOBBY (Dedicated HP UI — Muse Dash Mode)
+       ========================================================= -->
+  <main id="lobby-mobile" class="mobile-shell">
+    <header class="mob-topbar">
+      <div class="mob-brand">
+        <img src="/icons/icon.png" alt="AuraBeat" class="mob-logo" />
+        <span>Aura<b>Beat</b></span>
+      </div>
+
+      <form id="mob-search-form" class="mob-search">
+        <input id="mob-search-input" type="text" placeholder="Cari lagu YT Music..." autocomplete="off" />
+        <button type="submit" class="mob-search-btn">Cari</button>
+      </form>
+
+      <div class="mob-top-actions">
+        <button id="btn-mob-dsp" type="button" class="mob-chip-btn">DSP: Dolby</button>
+        <button id="btn-mob-local" type="button" class="mob-chip-btn">+ MP3</button>
+        <button id="btn-mob-settings" type="button" class="mob-chip-btn">⚙</button>
+      </div>
+    </header>
+
+    <div id="mob-genre-row" class="mob-genre-row">
+      <button class="genre-pill active" data-genre="anime">Anime</button>
+      <button class="genre-pill" data-genre="jpop">J-Pop</button>
+      <button class="genre-pill" data-genre="kpop">K-Pop</button>
+      <button class="genre-pill" data-genre="edm">EDM</button>
+      <button class="genre-pill" data-genre="vocaloid">Vocaloid</button>
+      <button class="genre-pill" data-genre="rock">Rock</button>
+      <button class="genre-pill" data-genre="indo">Indo</button>
+      <button class="genre-pill" data-genre="hits">Global</button>
+    </div>
+
+    <section id="mob-carousel" class="mob-carousel">
+      <div class="loading-hint">Memuat lagu YouTube Music...</div>
+    </section>
+
+    <footer class="mob-dock">
+      <div class="mob-dock-info">
+        <button id="btn-mob-preview" type="button" class="mob-preview-btn">▶</button>
+        <div class="mob-dock-text">
+          <strong id="mob-sel-title">Pilih Lagu</strong>
+          <span id="mob-sel-sub">Tap kartu lagu di atas</span>
+        </div>
+      </div>
+
+      <div class="seg-control mob-diff diff-selector">
+        <button type="button" class="seg-btn" data-diff="easy">Easy</button>
+        <button type="button" class="seg-btn active" data-diff="medium">Medium</button>
+        <button type="button" class="seg-btn" data-diff="hard">Hard</button>
+      </div>
+
+      <button id="btn-mob-play" class="btn btn-play mob-play-btn" disabled>MAIN</button>
+    </footer>
   </main>
 
   <!-- ANALYZING OVERLAY -->
@@ -128,7 +196,7 @@
         <button id="btn-pause" class="hud-pause-btn" title="Pause (Esc)">II</button>
         <div class="hud-song">
           <span id="hud-title" class="hud-title">-</span>
-          <span id="hud-mode-badge" class="hud-badge">TAIKO</span>
+          <span id="hud-mode-badge" class="hud-badge">MEDIUM • 120 BPM</span>
         </div>
       </div>
       <div class="hud-center">
@@ -155,7 +223,7 @@
       <div class="modal-actions-col">
         <button id="btn-resume" class="btn btn-primary">Lanjutkan</button>
         <button id="btn-retry-pause" class="btn btn-ghost">Ulangi Lagu</button>
-        <button id="btn-quit-pause" class="btn btn-danger">Kembali ke Pilihan Lagu</button>
+        <button id="btn-quit-pause" class="btn btn-danger">Kembali ke Daftar Lagu</button>
       </div>
     </div>
   </div>
@@ -168,7 +236,7 @@
         <div>
           <span id="res-status-pill" class="status-pill">STAGE CLEAR</span>
           <h2 id="res-title">Song Title</h2>
-          <p id="res-sub">Taiko • Normal • 120 BPM</p>
+          <p id="res-sub">Medium • 120 BPM</p>
         </div>
       </div>
 
@@ -201,12 +269,27 @@
       <div class="settings-body">
         <div class="setting-row">
           <div class="setting-info">
+            <strong>AuraSound Audio DSP Preset</strong>
+            <span id="val-dsp-preset">Dolby Atmos</span>
+          </div>
+          <select id="inp-dsp-preset" class="select-input">
+            <option value="dolby">Dolby Atmos (Holographic 3D)</option>
+            <option value="nahimic">Nahimic (Bass &amp; Clarity)</option>
+            <option value="bassHeavy">Bass Extreme</option>
+            <option value="vocal">Vocal Studio</option>
+            <option value="electronic">Electronic / EDM</option>
+            <option value="flat">Flat Reference</option>
+          </select>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
             <strong>Audio Offset Calibration</strong>
             <span id="val-offset">0 ms</span>
           </div>
           <input id="inp-offset" type="range" min="-200" max="200" step="5" value="0" />
           <div class="calibrator-box">
-            <button id="btn-calib-start" type="button" class="btn btn-ghost btn-sm">Mulai Kalibrasi Tap (8x)</button>
+            <button id="btn-calib-start" type="button" class="btn btn-ghost btn-sm">Kalibrasi Tap (8x)</button>
             <button id="btn-calib-tap" type="button" class="btn btn-primary btn-sm hidden">TAP KETUKAN!</button>
             <span id="calib-status" class="calib-status">Cocok jika pakai TWS/Bluetooth</span>
           </div>
@@ -214,7 +297,7 @@
 
         <div class="setting-row">
           <div class="setting-info">
-            <strong>Kecepatan Not (Note Speed)</strong>
+            <strong>Kecepatan Not</strong>
             <span id="val-speed">1.0x</span>
           </div>
           <input id="inp-speed" type="range" min="0.8" max="2.0" step="0.1" value="1.0" />
@@ -236,7 +319,7 @@
           <input id="inp-svol" type="range" min="0" max="100" step="5" value="85" />
         </div>
 
-        <div class="setting-row toggle-row">
+        <div class="setting-row toggle-row mobile-only">
           <div>
             <strong>Tukar Sisi Sentuh Muse Dash</strong>
             <small>Default: Kiri = Atas (Air), Kanan = Bawah (Ground)</small>
@@ -244,28 +327,35 @@
           <input id="inp-swap-touch" type="checkbox" />
         </div>
 
-        <div class="setting-row toggle-row">
+        <div class="setting-row toggle-row mobile-only">
           <div>
             <strong>Mode No-Fail (Anti Game Over)</strong>
-            <small>Lagu tetap jalan meski HP habis di mode Muse Dash</small>
+            <small>Lagu tetap jalan meski HP habis</small>
           </div>
           <input id="inp-nofail" type="checkbox" />
         </div>
 
-        <div class="setting-row">
+        <div class="setting-row desktop-only">
+          <div class="setting-info">
+            <strong>Kontrol Laptop (Cursor Rhythm)</strong>
+          </div>
+          <small class="muted-small">Arahkan mouse ke lingkaran &amp; klik (atau tekan Z / X). Tahan tombol saat melewati Slider, dan putar cursor di Spinner!</small>
+        </div>
+
+        <div class="setting-row mobile-only">
           <div class="setting-info">
             <strong>URL Backend Server (Vercel / LAN)</strong>
           </div>
           <div class="server-url-row">
-            <input id="inp-server-url" type="url" placeholder="https://project-aplikasi-rythm-music.vercel.app atau http://192.168.1.x:3100" />
+            <input id="inp-server-url" type="url" placeholder="https://project-aplikasi-rythm-music.vercel.app" />
             <button id="btn-save-url" type="button" class="btn btn-primary btn-sm">Simpan</button>
           </div>
         </div>
 
         <div class="setting-row">
           <div class="setting-info">
-            <strong>Versi & Auto-Update</strong>
-            <span id="val-app-version">v1.0.0</span>
+            <strong>Versi &amp; Auto-Update</strong>
+            <span id="val-app-version">v1.1.0</span>
           </div>
           <div class="calibrator-box">
             <button id="btn-check-update" type="button" class="btn btn-ghost btn-sm">Cek Update Sekarang</button>
@@ -295,9 +385,8 @@
 
   <script src="/js/beat-analyzer.js"></script>
   <script src="/js/sound-engine.js"></script>
-  <script src="/js/taiko-engine.js"></script>
+  <script src="/js/cursor-engine.js"></script>
   <script src="/js/musedash-engine.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>
-

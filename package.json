@@ -1,12 +1,12 @@
 {
   "name": "aurabeat",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "AuraBeat - YouTube Music Powered Rhythm Game (Taiko & Muse Dash Modes)",
   "main": "electron-main.js",
   "scripts": {
     "start": "node server.js",
     "dev": "electron .",
-    "dist": "electron-builder --win",
+    "dist": "node scripts/clean-release.js && electron-builder --win",
     "build:apk": "node build-apk.js",
     "release:bump": "node scripts/bump-version.js"
   },
