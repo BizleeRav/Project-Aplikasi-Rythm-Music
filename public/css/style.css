@@ -935,6 +935,20 @@ body.has-titlebar .desktop-shell {
 .hud-score { font-size: 21px; font-weight: 700; }
 .hud-acc { font-size: 12.5px; color: var(--cyan); }
 
+/* Compact Top Strip HUD on Mobile so Rotaeno Ring & Dreams Stage stay 100% unobstructed */
+.platform-mobile .game-hud { padding: 6px 12px; }
+.platform-mobile .hud-pause-btn { width: 30px; height: 30px; border-radius: 8px; font-size: 11px; }
+.platform-mobile .hud-title { font-size: 11.5px; max-width: 170px; }
+.platform-mobile .hud-badge { font-size: 9px; }
+.platform-mobile .hud-center { gap: 2px; }
+.platform-mobile .hud-combo { font-size: 22px; }
+.platform-mobile .hud-combo-label { font-size: 8.5px; }
+.platform-mobile .hud-bars { gap: 8px; }
+.platform-mobile .bar-label { font-size: 8.5px; }
+.platform-mobile .bar-bg { width: 76px; height: 6px; }
+.platform-mobile .hud-score { font-size: 16.5px; }
+.platform-mobile .hud-acc { font-size: 11px; }
+
 /* Modals */
 .modal-backdrop {
   position: fixed;

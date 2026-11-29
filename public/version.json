@@ -1,14 +1,14 @@
 {
-  "version": "1.5.0",
+  "version": "1.6.0",
   "desktop": {
-    "version": "1.5.0",
+    "version": "1.6.0",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "AuraBeat v1.5.0: Perombakan pro gameplay Laptop & 3 Mode HP — Hololive Dreams 6-Lane presisi + Omnidirectional Flick, Rotaeno Dual-Thumb + Rotate/Catch asli, Dash Sawblade + Knockback, Orbital 0ms + Ribbon scoring & PERFECT+/EARLY-LATE."
+    "notes": "AuraBeat v1.6.0: Rombak total Rotaeno (sensor fusion gyro anti-gimbal-lock, arc notes & connected Catch rails) dan Hololive Dreams (proyeksi 3D pinhole 6-lane, note beveled glossy, curved slide 16-segmen, adjacent-lane assist & panggung bebas overlap HUD)."
   },
   "android": {
-    "versionCode": 10,
-    "versionName": "1.5.0",
+    "versionCode": 11,
+    "versionName": "1.6.0",
     "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
-    "notes": "AuraBeat v1.5.0: Perombakan pro gameplay Laptop & 3 Mode HP — Hololive Dreams 6-Lane presisi + Omnidirectional Flick, Rotaeno Dual-Thumb + Rotate/Catch asli, Dash Sawblade + Knockback, Orbital 0ms + Ribbon scoring & PERFECT+/EARLY-LATE."
+    "notes": "AuraBeat v1.6.0: Rombak total Rotaeno (sensor fusion gyro anti-gimbal-lock, arc notes & connected Catch rails) dan Hololive Dreams (proyeksi 3D pinhole 6-lane, note beveled glossy, curved slide 16-segmen, adjacent-lane assist & panggung bebas overlap HUD)."
   }
 }
