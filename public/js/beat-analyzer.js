@@ -6,8 +6,8 @@
 (function (global) {
   'use strict';
 
-  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v6';
-  const CACHE_PREFIX = 'aurabeat_chart_v6_';
+  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v7';
+  const CACHE_PREFIX = 'aurabeat_chart_v7_';
   const MAX_CACHED_CHARTS = 40;
 
   const DIFFICULTY_PRESETS = {
@@ -754,10 +754,13 @@
     }
 
     /**
-     * Mobile Rotaeno-Style Dual-Thumb + Ergonomic Gyro Star-Ring Chart Generator (v6)
-     * - tap / dual-thumb chords / flick: smooth sweeping arcs on left/right lower thumb zones
-     * - catch: connected multi-gem trails (catchChainId) inside ergonomic +/-90 deg white Catch Rail
-     * - rotate: directional CW (+1 red) / CCW (-1 cyan) gyro drops
+     * Mobile Authentic Rotaeno 1:1 Chart Generator (v7)
+     * Centered on Left (PI, 9 o'clock) & Right (0, 3 o'clock) active thumb/catch fan zones in a unified rotating world:
+     * - horizonAngle drifts within comfortable handheld wrist range (+/-25 Easy, +/-40 Med, +/-52 Hard)
+     * - tap / multi-tap chords / flick: smooth sweeps within L/R active arcs (+/-24 deg of horizon)
+     * - catch: connected Ruby-Red Catch Trails (catchChainId) drifting cleanly along L/R Catch Lanes
+     * - slide ('hold'): curved track along active sector
+     * - rotate: Red CW (+1) / Blue CCW (-1) wrist slam shifting horizon smoothly
      */
     generateRotaenoChart(features, difficulty = 'medium') {
       const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
@@ -769,24 +772,27 @@
       const chordThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.16) - 1)] || 999;
       const flickThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.24) - 1)] || 999;
 
-      const centerAngle = Math.PI * 0.5;
-      const maxArcOffset = 1.56; // +/-90 deg comfortable handheld steering range
-      let catchOffset = 0;
-      let spinDir = 1;
+      const maxHorizon = difficulty === 'easy' ? 0.44 : (difficulty === 'medium' ? 0.70 : 0.90);
+      let horizonAngle = 0; // 0 = Right (3 o'clock), PI = Left (9 o'clock)
+      let driftDir = 1;
       let prevSide = 'right';
       let sameSideCount = 0;
-      let leftPos = 0.78;
-      let leftDir = 1;
-      let rightPos = 0.22;
-      let rightDir = -1;
+      let thumbOff = 0;
+      let thumbDir = 1;
       let catchChainId = 0;
       let inCatchTrail = false;
+      let catchSide = 'right';
       let chordSeq = 0;
       let lastEndTime = -1;
       let lastRotateTime = -10;
       let lastChordTime = -10;
       let lastFlickTime = -10;
       const notes = [];
+
+      const sectorAngle = (s, localOff) => {
+        const base = s === 'left' ? (horizonAngle + Math.PI) : horizonAngle;
+        return Math.round((base + localOff) * 1000) / 1000;
+      };
 
       for (let i = 0; i < peaks.length; i++) {
         const pk = peaks[i];
@@ -805,43 +811,35 @@
         }
         prevSide = side;
 
-        // Smoothly step Tap angle along Left or Right thumb arc
-        if (side === 'left') {
-          leftPos += leftDir * 0.055;
-          if (leftPos >= 0.90) { leftPos = 0.90; leftDir = -1; }
-          else if (leftPos <= 0.68) { leftPos = 0.68; leftDir = 1; }
-        } else {
-          rightPos += rightDir * 0.055;
-          if (rightPos >= 0.32) { rightPos = 0.32; rightDir = -1; }
-          else if (rightPos <= 0.10) { rightPos = 0.10; rightDir = 1; }
+        // Gentle smooth horizon drift within ergonomic handheld roll limits
+        const stepH = clamp((dt / Math.max(0.18, features.beatPeriod)) * 0.16, 0.06, 0.28);
+        horizonAngle += driftDir * stepH;
+        if (horizonAngle > maxHorizon) {
+          horizonAngle = maxHorizon;
+          driftDir = -1;
+        } else if (horizonAngle < -maxHorizon) {
+          horizonAngle = -maxHorizon;
+          driftDir = 1;
         }
-        const tapAngle = Math.PI * (side === 'left' ? leftPos : rightPos);
 
-        // Smooth sinusoidal/arc drift for Catch Trails
-        const stepCatch = clamp((dt / Math.max(0.18, features.beatPeriod)) * 0.36, 0.16, 0.58);
-        catchOffset += spinDir * stepCatch;
-        if (catchOffset > maxArcOffset) {
-          catchOffset = maxArcOffset;
-          spinDir = -1;
-        } else if (catchOffset < -maxArcOffset) {
-          catchOffset = -maxArcOffset;
-          spinDir = 1;
-        }
-        const catchAngle = Math.round((centerAngle + catchOffset) * 1000) / 1000;
+        // Smooth local sweep inside +/-24 deg of sector center
+        thumbOff += thumbDir * 0.14;
+        if (thumbOff > 0.36) { thumbOff = 0.36; thumbDir = -1; }
+        else if (thumbOff < -0.36) { thumbOff = -0.36; thumbDir = 1; }
 
         const nextPk = peaks[i + 1];
         const gapToNext = nextPk ? (nextPk.time - pk.time) : 1.5;
 
-        // Curved Catch / Slide Hold along ergonomic arc
+        // Curved Slide ('hold') following gentle horizon drift
         if (preset.allowSlider && gapToNext >= 0.62 && pk.energy > 0.036) {
           const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.38 * fps));
           if (energy[checkFrame] >= pk.energy * 0.65) {
             inCatchTrail = false;
             const holdDur = clamp(gapToNext - 0.18, 0.45, 1.2);
             const endTime = Math.round((pk.time + holdDur) * 1000) / 1000;
-            let endOffset = catchOffset + spinDir * clamp(holdDur * 0.78, 0.32, 0.95);
-            endOffset = clamp(endOffset, -maxArcOffset, maxArcOffset);
-            catchOffset = endOffset;
+            const startAng = sectorAngle(side, thumbOff * 0.6);
+            horizonAngle = clamp(horizonAngle + driftDir * clamp(holdDur * 0.28, 0.12, 0.35), -maxHorizon, maxHorizon);
+            const endAng = sectorAngle(side, -thumbOff * 0.4);
             lastEndTime = endTime;
 
             notes.push({
@@ -849,44 +847,47 @@
               type: 'hold',
               time: pk.time,
               endTime,
-              angle: catchAngle,
-              endAngle: Math.round((centerAngle + endOffset) * 1000) / 1000
+              side,
+              angle: startAng,
+              endAngle: endAng
             });
             continue;
           }
         }
 
-        // Directional Rotate prompt on major accents (Medium / Hard)
-        const minRotateGap = difficulty === 'hard' ? 1.6 : 2.4;
+        // Signature Rotate prompt (Red CW / Blue CCW) on major drops (Medium / Hard)
+        const minRotateGap = difficulty === 'hard' ? 1.8 : 2.6;
         if (preset.allowClickAccent && pk.strength >= rotateThresh && pk.time - lastRotateTime >= minRotateGap) {
           inCatchTrail = false;
           lastRotateTime = pk.time;
-          const dir = (i % 2 === 0 ? 1 : -1);
+          const dir = horizonAngle > 0 ? -1 : (horizonAngle < 0 ? 1 : (i % 2 === 0 ? 1 : -1));
+          horizonAngle = clamp(horizonAngle + dir * 0.32, -maxHorizon, maxHorizon);
           notes.push({
             id: notes.length + 1,
             type: 'rotate',
             time: pk.time,
-            angle: catchAngle,
+            angle: sectorAngle('right', 0),
             dir
           });
           continue;
         }
 
-        // Connected Catch Trail streams on smooth runs (3-6 gems share catchChainId)
+        // Connected Ruby-Red Catch Trails along Left or Right Catch Lane (0 deg / 180 deg in rotated world)
         const isStream = dt <= features.beatPeriod * 0.62;
         if ((preset.allowClickAccent && (inCatchTrail || isStream || i % 5 === 2)) || (difficulty === 'easy' && i % 5 === 3)) {
           if (!inCatchTrail) {
             catchChainId++;
             inCatchTrail = true;
+            catchSide = side;
           }
           notes.push({
             id: notes.length + 1,
             type: 'catch',
             time: pk.time,
-            angle: catchAngle,
+            side: catchSide,
+            angle: sectorAngle(catchSide, 0),
             catchChainId
           });
-          // Limit a single continuous catch rail to ~5 gems so thumbs stay active
           if (notes.filter(n => n.catchChainId === catchChainId).length >= 5) {
             inCatchTrail = false;
           }
@@ -895,7 +896,7 @@
 
         inCatchTrail = false;
 
-        // Dual-Thumb Tap Chord on strong accents (Medium / Hard)
+        // Dual-Thumb Multi-Tap Chord on strong accents (Medium / Hard)
         const minChordGap = difficulty === 'hard' ? 1.4 : 2.2;
         if (preset.allowDouble && pk.strength >= chordThresh && pk.time - lastChordTime >= minChordGap) {
           lastChordTime = pk.time;
@@ -905,7 +906,7 @@
             type: 'tap',
             time: pk.time,
             side: 'left',
-            angle: Math.round((Math.PI * leftPos) * 1000) / 1000,
+            angle: sectorAngle('left', thumbOff * 0.5),
             chordGroup: chordSeq
           });
           notes.push({
@@ -913,7 +914,7 @@
             type: 'tap',
             time: pk.time,
             side: 'right',
-            angle: Math.round((Math.PI * rightPos) * 1000) / 1000,
+            angle: sectorAngle('right', -thumbOff * 0.5),
             chordGroup: chordSeq
           });
           continue;
@@ -928,7 +929,7 @@
             type: 'flick',
             time: pk.time,
             side,
-            angle: Math.round(tapAngle * 1000) / 1000
+            angle: sectorAngle(side, thumbOff)
           });
           continue;
         }
@@ -938,7 +939,7 @@
           type: 'tap',
           time: pk.time,
           side,
-          angle: Math.round(tapAngle * 1000) / 1000
+          angle: sectorAngle(side, thumbOff)
         });
       }
 
@@ -951,7 +952,7 @@
         bpm: features.bpm,
         beatOffset: features.beatOffset,
         duration: features.duration,
-        catchArcDeg: difficulty === 'easy' ? 86 : (difficulty === 'medium' ? 76 : 66),
+        catchZoneDeg: difficulty === 'easy' ? 54 : (difficulty === 'medium' ? 46 : 40),
         approachSec: preset.approachSec,
         perfectPlusMs: 40,
         perfectMs: 80,

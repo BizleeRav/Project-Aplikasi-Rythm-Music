@@ -24,13 +24,13 @@
     swapTouch: false,
     noFail: false,
     mobileMode: 'musedash',
-    gyroSensitivity: 1.2,
+    gyroSensitivity: 1.0,
     serverUrl: ''
   };
 
   const MOBILE_MODE_META = {
     musedash: { label: 'DASH', hint: 'Tap Kiri = Atas • Kanan = Bawah • Hindari Gergaji Merah!' },
-    rotaeno: { label: 'ROTAENO', hint: 'Tap Kiri/Kanan • Miringkan HP untuk Catch & Panah Putar' },
+    rotaeno: { label: 'ROTAENO', hint: 'Tap Sisi Kiri/Kanan • Miringkan HP agar not Merah masuk panah ◀ ▶' },
     dreams: { label: 'DREAMS', hint: '6 Jalur Idol Stage • Swipe bebas untuk panah Flick' }
   };
 
@@ -764,8 +764,8 @@
     document.getElementById('inp-nofail').checked = state.settings.noFail;
     const inpGyro = document.getElementById('inp-gyro');
     const valGyro = document.getElementById('val-gyro');
-    if (inpGyro) inpGyro.value = state.settings.gyroSensitivity || 1.2;
-    if (valGyro) valGyro.textContent = `${Number(state.settings.gyroSensitivity || 1.2).toFixed(1)}x`;
+    if (inpGyro) inpGyro.value = state.settings.gyroSensitivity || 1.0;
+    if (valGyro) valGyro.textContent = `${Number(state.settings.gyroSensitivity || 1.0).toFixed(1)}x`;
 
     const currentBridgeUrl = global.AuraBeatAndroid?.getServerUrl?.() || '';
     document.getElementById('inp-server-url').value = state.settings.serverUrl || currentBridgeUrl;

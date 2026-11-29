@@ -1,17 +1,12 @@
 /**
- * AuraBeat Rotaeno Engine v2 (Sensor Fusion + Unified 3D Rotating Star-Ring)
- * - devicemotion complementary fusion (gravity atan2 screen-plane roll + rotationRate.gamma) -> zero gimbal lock
- * - Seamless horizontal touch-drag fallback for flat/no-sensor play
- * - Curved concentric arc Tap notes + Dual-Thumb Chords + Connected White Catch Rails + 16-seg Hold Ribbons + Outer Rotate Chevrons
+ * AuraBeat Rotaeno Engine v3 (Authentic 1:1 Left/Right Active Fan Zones & OEM-Invariant Gravity Lock)
+ * - Left (9 o'clock, PI) & Right (3 o'clock, 0) Active Fan Zones + white Catch Lines + inward arrows ▶ / ◀
+ * - Single unified 360 rotating space tunnel: every note transforms via scrAng = n.angle - this.stageAngle
+ * - OEM- & orientation-invariant 2D gravity cross/dot roll fused with rotationRate.gamma at natural 1.0x gain
+ * - Pinhole 3D perspective depth, Ruby-Red Catch Trails (0ms auto-catch), Dual-Thumb Chords, Slide holds, Flicks & Rotate slams
  */
 (function (global) {
   'use strict';
-
-  function normalizeAngle(a) {
-    let x = a % (Math.PI * 2);
-    if (x < 0) x += Math.PI * 2;
-    return x;
-  }
 
   function wrapPi(a) {
     let x = a;
@@ -39,7 +34,7 @@
       this.sound = opts.soundEngine;
       this.chart = opts.chart;
       this.noteSpeed = opts.noteSpeed || 1.0;
-      this.gyroSensitivity = Number(opts.gyroSensitivity) || 1.2;
+      this.gyroSensitivity = Number(opts.gyroSensitivity) || 1.0;
       this.noFail = Boolean(opts.noFail);
       this.onHudUpdate = opts.onHudUpdate || (() => {});
       this.onFinish = opts.onFinish || (() => {});
@@ -57,7 +52,7 @@
       this.bpm = this.chart.bpm || 120;
       this.duration = this.chart.duration || 120;
       this.approachSec = (this.chart.approachSec || 1.05) / Math.max(0.75, Math.min(1.5, this.noteSpeed));
-      this.catchHalfArc = (((this.chart.catchArcDeg || 74) * Math.PI) / 180) * 0.5;
+      this.catchHalfArc = (((this.chart.catchZoneDeg || 46) * Math.PI) / 180) * 0.5;
       this.perfectPlusSec = (this.chart.perfectPlusMs || 40) / 1000;
       this.perfectSec = (this.chart.perfectMs || 80) / 1000;
       this.goodSec = (this.chart.goodMs || 120) / 1000;
@@ -77,24 +72,25 @@
       this.feverTimeLeft = 0;
       this.lastMilestone = 0;
 
-      // Complementary Gyro + Gravity Sensor Fusion state
-      this.stageAngle = Math.PI * 0.5;
-      this.targetStageAngle = Math.PI * 0.5;
+      // Single unified world rotation (0 = level horizontal: 0 rad on Right, PI rad on Left)
+      this.stageAngle = 0;
+      this.targetStageAngle = 0;
       this.steerVel = 0;
       this.gyroActive = false;
-      this.fusedRoll = null;
-      this.baselineRoll = null;
-      this.calibSinSum = 0;
-      this.calibCosSum = 0;
+      this.fusedRoll = 0;
+      this.baseGx = null;
+      this.baseGy = null;
+      this.calibSumX = 0;
+      this.calibSumY = 0;
       this.calibCount = 0;
       this.lastMotionMs = 0;
       this.gyroOffsetAngle = 0;
-      this.touchSteerOffset = Math.PI * 0.5;
+      this.touchSteerOffset = 0;
 
       this.runnerMood = 'idle';
       this.moodTimer = 0;
-      this.catchFlash = 0;
       this.sideFlash = [0, 0];
+      this.activeSideHold = [0, 0];
       this.ringZoomPulse = 0;
       this.screenShake = 0;
       this.activeTouches = new Map();
@@ -132,11 +128,11 @@
 
       this._onResize = this._resize.bind(this);
       this._onDeviceMotion = this._handleMotion.bind(this);
-      this._onDeviceOrientation = this._handleOrientationFallback.bind(this);
       this._onTouchStart = this._handleTouchStart.bind(this);
       this._onTouchMove = this._handleTouchMove.bind(this);
       this._onTouchEnd = this._handleTouchEnd.bind(this);
       this._onMouseDown = this._handleMouseDown.bind(this);
+      this._onMouseUp = this._handleMouseUp.bind(this);
       this._onKeyDown = this._handleKeyDown.bind(this);
       this._onKeyUp = this._handleKeyUp.bind(this);
       this._loop = this._tick.bind(this);
@@ -147,7 +143,7 @@
       for (let i = 0; i < count; i++) {
         arr.push({
           angle: Math.random() * Math.PI * 2,
-          dist: 0.1 + Math.random() * 0.9,
+          dist: 0.08 + Math.random() * 0.92,
           spd: 0.25 + Math.random() * 0.55,
           size: 1.2 + Math.random() * 2.2
         });
@@ -161,12 +157,12 @@
 
       window.addEventListener('resize', this._onResize);
       window.addEventListener('devicemotion', this._onDeviceMotion);
-      window.addEventListener('deviceorientation', this._onDeviceOrientation);
       this.canvas.addEventListener('touchstart', this._onTouchStart, { passive: false });
       this.canvas.addEventListener('touchmove', this._onTouchMove, { passive: false });
       this.canvas.addEventListener('touchend', this._onTouchEnd, { passive: false });
       this.canvas.addEventListener('touchcancel', this._onTouchEnd, { passive: false });
       this.canvas.addEventListener('mousedown', this._onMouseDown);
+      window.addEventListener('mouseup', this._onMouseUp);
       window.addEventListener('keydown', this._onKeyDown);
       window.addEventListener('keyup', this._onKeyUp);
 
@@ -183,6 +179,7 @@
       this._lastFrameMs = 0;
       this.lastMotionMs = 0;
       this.activeTouches.clear();
+      this.activeSideHold = [0, 0];
       this.sound.pauseSong();
     }
 
@@ -200,12 +197,12 @@
       if (this.rafId) cancelAnimationFrame(this.rafId);
       window.removeEventListener('resize', this._onResize);
       window.removeEventListener('devicemotion', this._onDeviceMotion);
-      window.removeEventListener('deviceorientation', this._onDeviceOrientation);
       this.canvas.removeEventListener('touchstart', this._onTouchStart);
       this.canvas.removeEventListener('touchmove', this._onTouchMove);
       this.canvas.removeEventListener('touchend', this._onTouchEnd);
       this.canvas.removeEventListener('touchcancel', this._onTouchEnd);
       this.canvas.removeEventListener('mousedown', this._onMouseDown);
+      window.removeEventListener('mouseup', this._onMouseUp);
       window.removeEventListener('keydown', this._onKeyDown);
       window.removeEventListener('keyup', this._onKeyUp);
       this.sound.stopSong();
@@ -221,10 +218,10 @@
 
       this.cx = this.width * 0.5;
       this.cy = this.height * 0.52;
-      this.ringR = Math.min(this.width * 0.42, this.height * 0.43);
+      this.ringR = Math.min(this.width * 0.43, this.height * 0.45);
 
       const gNorm = this.ctx.createRadialGradient(this.cx, this.cy, 20, this.cx, this.cy, Math.max(this.width, this.height) * 0.72);
-      gNorm.addColorStop(0, 'rgba(20, 34, 58, 0.70)');
+      gNorm.addColorStop(0, 'rgba(20, 34, 58, 0.72)');
       gNorm.addColorStop(1, 'rgba(6, 9, 14, 0.96)');
       this._bgGrad = gNorm;
 
@@ -236,24 +233,23 @@
     }
 
     recalibrateGyro() {
-      this.fusedRoll = null;
-      this.baselineRoll = null;
-      this.calibSinSum = 0;
-      this.calibCosSum = 0;
+      this.fusedRoll = 0;
+      this.baseGx = null;
+      this.baseGy = null;
+      this.calibSumX = 0;
+      this.calibSumY = 0;
       this.calibCount = 0;
       this.gyroOffsetAngle = 0;
-      this.touchSteerOffset = Math.PI * 0.5;
-      this.targetStageAngle = Math.PI * 0.5;
+      this.touchSteerOffset = 0;
+      this.targetStageAngle = 0;
       this.popups.push({ text: 'GYRO RESET!', sub: '', color: '#38bdf8', x: this.cx, y: this.cy - 48, alpha: 1.1 });
     }
 
-    _getScreenAngle() {
-      if (global.screen && global.screen.orientation && typeof global.screen.orientation.angle === 'number') {
-        return global.screen.orientation.angle;
-      }
-      return typeof global.orientation === 'number' ? global.orientation : 90;
-    }
-
+    /**
+     * OEM- & Orientation-Invariant 2D Gravity Cross/Dot Roll + Gyro Complementary Fusion
+     * Computes exact signed angular displacement from player's initial resting gravity vector
+     * so 90/-90 landscape, pitch tilt, and OEM axis quirks never cause gimbal lock or jumps.
+     */
     _handleMotion(e) {
       try {
         if (!this.running || this.paused) return;
@@ -265,101 +261,73 @@
         const dtS = this.lastMotionMs ? clamp((nowMs - this.lastMotionMs) / 1000, 0.002, 0.05) : 0.016;
         this.lastMotionMs = nowMs;
 
-        const scrAngle = this._getScreenAngle();
-        let hasGrav = false;
-        let gravRoll = 0;
+        const ax = acc && Number.isFinite(acc.x) ? acc.x : 0;
+        const ay = acc && Number.isFinite(acc.y) ? acc.y : 0;
+        const magXY = Math.hypot(ax, ay);
 
-        if (acc && Number.isFinite(acc.x) && Number.isFinite(acc.y)) {
-          // Project portrait hardware X/Y into screen-right (sx) & screen-down (sy)
-          let sx = acc.x;
-          let sy = -acc.y;
-          if (scrAngle === 90) {
-            sx = acc.y;
-            sy = acc.x;
-          } else if (scrAngle === 270 || scrAngle === -90) {
-            sx = -acc.y;
-            sy = -acc.x;
-          } else if (scrAngle === 180) {
-            sx = -acc.x;
-            sy = acc.y;
-          }
-          const magXY = Math.hypot(sx, sy);
+        if (this.baseGx === null) {
           if (magXY > 2.4) {
-            hasGrav = true;
-            gravRoll = Math.atan2(sx, sy);
+            this.calibSumX += ax;
+            this.calibSumY += ay;
+            this.calibCount++;
+            if (this.calibCount >= 4) {
+              this.baseGx = this.calibSumX / this.calibCount;
+              this.baseGy = this.calibSumY / this.calibCount;
+              this.fusedRoll = 0;
+            }
           }
+          return;
         }
 
         const hasRate = rr && Number.isFinite(rr.gamma);
-        if (!hasGrav && !hasRate) return;
-
-        if (this.fusedRoll === null) {
-          this.fusedRoll = hasGrav ? gravRoll : 0;
-        } else {
-          if (hasRate) {
-            const gyroRateRad = -rr.gamma * (Math.PI / 180);
-            this.fusedRoll = wrapPi(this.fusedRoll + gyroRateRad * dtS);
-          }
-          if (hasGrav) {
-            const gain = hasRate ? 0.12 : 0.25;
-            this.fusedRoll = wrapPi(this.fusedRoll + wrapPi(gravRoll - this.fusedRoll) * gain);
-          }
+        if (hasRate) {
+          const gyroRateRad = -rr.gamma * (Math.PI / 180);
+          this.fusedRoll = wrapPi(this.fusedRoll + gyroRateRad * dtS);
         }
 
-        if (this.baselineRoll === null) {
-          this.calibSinSum += Math.sin(this.fusedRoll);
-          this.calibCosSum += Math.cos(this.fusedRoll);
-          this.calibCount++;
-          if (this.calibCount >= 4) {
-            this.baselineRoll = Math.atan2(this.calibSinSum, this.calibCosSum);
-          }
-          return;
+        if (magXY > 2.4) {
+          // Signed angle from baseline (baseGx, baseGy) to current (ax, ay)
+          const cross = this.baseGx * ay - this.baseGy * ax;
+          const dot = this.baseGx * ax + this.baseGy * ay;
+          const gravDelta = Math.atan2(cross, dot);
+          const gain = hasRate ? 0.14 : 0.28;
+          this.fusedRoll = wrapPi(this.fusedRoll + wrapPi(gravDelta - this.fusedRoll) * gain);
         }
 
         this.gyroActive = true;
-        const deltaRoll = clamp(wrapPi(this.fusedRoll - this.baselineRoll), -0.92, 0.92);
-        this.gyroOffsetAngle = deltaRoll * 2.1 * this.gyroSensitivity;
-        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, Math.PI * 0.5 - 1.95, Math.PI * 0.5 + 1.95);
+        this.gyroOffsetAngle = clamp(this.fusedRoll, -1.35, 1.35) * 1.05 * this.gyroSensitivity;
+        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, -1.65, 1.65);
       } catch (err) {}
     }
 
-    _handleOrientationFallback(e) {
-      try {
-        if (this.gyroActive || !this.running || this.paused) return;
-        const scrAngle = this._getScreenAngle();
-        let rollDeg = null;
-        if (scrAngle === 90 && typeof e.beta === 'number') rollDeg = e.beta;
-        else if ((scrAngle === -90 || scrAngle === 270) && typeof e.beta === 'number') rollDeg = -e.beta;
-        else if (typeof e.gamma === 'number') rollDeg = e.gamma;
-        if (rollDeg === null || !Number.isFinite(rollDeg)) return;
-
-        const rad = (rollDeg * Math.PI) / 180;
-        if (this.baselineRoll === null) {
-          this.calibSinSum += Math.sin(rad);
-          this.calibCosSum += Math.cos(rad);
-          this.calibCount++;
-          if (this.calibCount >= 4) {
-            this.baselineRoll = Math.atan2(this.calibSinSum, this.calibCosSum);
-          }
-          return;
-        }
-        this.gyroActive = true;
-        const deltaRoll = clamp(wrapPi(rad - this.baselineRoll), -0.92, 0.92);
-        this.gyroOffsetAngle = deltaRoll * 2.1 * this.gyroSensitivity;
-        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, Math.PI * 0.5 - 1.95, Math.PI * 0.5 + 1.95);
-      } catch (err) {}
+    _projectRadius(u) {
+      const clampedU = Math.max(-0.22, u);
+      const rawZ = 1 / (1 + clampedU * 2.8);
+      const minZ = 1 / 3.8;
+      const norm = (rawZ - minZ) / (1 - minZ);
+      return this.ringR * (0.08 + 0.92 * norm);
     }
 
-    _findThumbCandidate(side) {
+    _noteSideOnScreen(note) {
+      const scrAng = wrapPi(note.angle - this.stageAngle);
+      return Math.cos(scrAng) <= 0 ? 0 : 1; // 0 = Left hemisphere, 1 = Right hemisphere
+    }
+
+    _findThumbCandidate(sideIdx) {
       const songTime = this.sound.getSongTime();
+      const maxSearch = this.goodSec + 0.025;
       let best = null;
-      let bestAbs = this.missSec;
+      let bestAbs = maxSearch;
       for (const n of this.notes) {
-        if (n.judged || n.type === 'catch' || n.type === 'hold' || n.type === 'rotate') continue;
-        if (n.side !== side) continue;
+        if (n.judged || n.holding || n.type === 'catch' || n.type === 'rotate') continue;
+        const scrAng = wrapPi(n.angle - this.stageAngle);
+        const onLeft = Math.cos(scrAng) <= 0.18;
+        const onRight = Math.cos(scrAng) >= -0.18;
+        if ((sideIdx === 0 && !onLeft) || (sideIdx === 1 && !onRight)) continue;
+
         const delta = n.time - songTime;
         if (delta < -this.missSec) continue;
-        if (delta > this.missSec) break;
+        if (delta > maxSearch) break;
         const absD = Math.abs(delta);
         if (absD < bestAbs) {
           bestAbs = absD;
@@ -380,22 +348,22 @@
           this.recalibrateGyro();
           continue;
         }
-        const side = lx < this.width * 0.5 ? 'left' : 'right';
-        this.sideFlash[side === 'left' ? 0 : 1] = 1;
+        const sideIdx = lx < this.width * 0.5 ? 0 : 1;
+        this.sideFlash[sideIdx] = 1;
+        this.activeSideHold[sideIdx]++;
 
-        const candidate = this._findThumbCandidate(side);
+        const cand = this._findThumbCandidate(sideIdx);
         const st = {
-          side,
+          sideIdx,
           startX: t.clientX,
           startY: t.clientY,
           lastX: t.clientX,
-          lastY: t.clientY,
-          armedFlick: (candidate && candidate.type === 'flick') ? candidate : null
+          armedFlick: (cand && cand.type === 'flick') ? cand : null
         };
         this.activeTouches.set(t.identifier, st);
 
-        if (candidate && candidate.type === 'tap') {
-          this._scoreThumbNote(candidate, false);
+        if (cand && cand.type !== 'flick') {
+          this._scoreThumbNote(cand, false);
         }
       }
     }
@@ -407,17 +375,15 @@
         const st = this.activeTouches.get(t.identifier);
         if (!st) continue;
         const dx = t.clientX - st.lastX;
-        const dy = t.clientY - st.lastY;
         st.lastX = t.clientX;
-        st.lastY = t.clientY;
 
-        if (Math.abs(t.clientX - st.startX) > 6) {
+        if (Math.abs(t.clientX - st.startX) > 10) {
           this.touchSteerOffset = clamp(
-            this.touchSteerOffset + (dx / Math.max(180, this.width * 0.36)) * Math.PI * 1.4,
-            Math.PI * 0.5 - 1.9,
-            Math.PI * 0.5 + 1.9
+            this.touchSteerOffset + (dx / Math.max(200, this.width * 0.42)) * Math.PI * 1.15,
+            -1.45,
+            1.45
           );
-          this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, Math.PI * 0.5 - 1.95, Math.PI * 0.5 + 1.95);
+          this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, -1.65, 1.65);
         }
 
         if (st.armedFlick && !st.armedFlick.judged && Math.hypot(t.clientX - st.startX, t.clientY - st.startY) >= 10) {
@@ -439,6 +405,7 @@
           if (st.armedFlick && !st.armedFlick.judged) {
             this._scoreThumbNote(st.armedFlick, false);
           }
+          this.activeSideHold[st.sideIdx] = Math.max(0, this.activeSideHold[st.sideIdx] - 1);
           this.activeTouches.delete(t.identifier);
         }
       }
@@ -453,10 +420,19 @@
         this.recalibrateGyro();
         return;
       }
-      const side = lx < this.width * 0.5 ? 'left' : 'right';
-      this.sideFlash[side === 'left' ? 0 : 1] = 1;
-      const cand = this._findThumbCandidate(side);
+      const sideIdx = lx < this.width * 0.5 ? 0 : 1;
+      this._mouseSide = sideIdx;
+      this.sideFlash[sideIdx] = 1;
+      this.activeSideHold[sideIdx]++;
+      const cand = this._findThumbCandidate(sideIdx);
       if (cand) this._scoreThumbNote(cand, cand.type === 'flick');
+    }
+
+    _handleMouseUp() {
+      if (this._mouseSide !== undefined && this._mouseSide !== null) {
+        this.activeSideHold[this._mouseSide] = Math.max(0, this.activeSideHold[this._mouseSide] - 1);
+        this._mouseSide = null;
+      }
     }
 
     _handleKeyDown(e) {
@@ -470,17 +446,22 @@
       this.keysDown.add(e.code);
       if (e.code === 'KeyF' || e.code === 'KeyD') {
         this.sideFlash[0] = 1;
-        const cand = this._findThumbCandidate('left');
+        this.activeSideHold[0]++;
+        const cand = this._findThumbCandidate(0);
         if (cand) this._scoreThumbNote(cand, cand.type === 'flick');
       } else if (e.code === 'KeyJ' || e.code === 'KeyK') {
         this.sideFlash[1] = 1;
-        const cand = this._findThumbCandidate('right');
+        this.activeSideHold[1]++;
+        const cand = this._findThumbCandidate(1);
         if (cand) this._scoreThumbNote(cand, cand.type === 'flick');
       }
     }
 
     _handleKeyUp(e) {
+      if (!this.keysDown.has(e.code)) return;
       this.keysDown.delete(e.code);
+      if (e.code === 'KeyF' || e.code === 'KeyD') this.activeSideHold[0] = Math.max(0, this.activeSideHold[0] - 1);
+      else if (e.code === 'KeyJ' || e.code === 'KeyK') this.activeSideHold[1] = Math.max(0, this.activeSideHold[1] - 1);
     }
 
     _tryRotateByGesture(dir) {
@@ -490,9 +471,9 @@
         if (Math.abs(n.time - songTime) <= this.goodSec && n.dir === dir) {
           n.judged = true;
           n.hit = true;
-          this.ringZoomPulse = 0.032;
+          this.ringZoomPulse = 0.035;
           this.sound.playSfx('spinTick', 0.92);
-          this._registerHit('PERFECT+', 360, this.cx, this.cy + this.ringR, '#ffd166', 'ROTATE!', Math.PI * 0.5);
+          this._registerHit('PERFECT+', 360, this.cx, this.cy - this.ringR * 0.55, '#ffd166', 'ROTATE!', 0);
           return true;
         }
       }
@@ -504,31 +485,48 @@
       const delta = note.time - songTime;
       const absD = Math.abs(delta);
       const timingTag = delta > 0 ? 'EARLY' : 'LATE';
-
-      note.judged = true;
-      note.hit = true;
-      const pt = this._thumbScreenPos(note.angle, 1);
+      const scrAng = wrapPi(note.angle - this.stageAngle);
+      const hx = this.cx + Math.cos(scrAng) * this.ringR;
+      const hy = this.cy + Math.sin(scrAng) * this.ringR;
 
       if (global.AuraBeatAndroid && typeof global.AuraBeatAndroid.vibrate === 'function') {
         global.AuraBeatAndroid.vibrate(11);
       }
 
+      if (note.type === 'hold') {
+        note.holding = true;
+        note.hit = true;
+        note.releaseGrace = 0;
+        this.sound.playSfx('hitPerfect', 0.72);
+        if (absD <= this.perfectPlusSec) this._registerHit('PERFECT+', 320, hx, hy, '#ffd166', '', scrAng);
+        else if (absD <= this.perfectSec) this._registerHit('PERFECT', 300, hx, hy, '#05d594', '', scrAng);
+        else this._registerHit('GOOD', 160, hx, hy, '#38bdf8', timingTag, scrAng);
+        return;
+      }
+
+      note.judged = true;
+      note.hit = true;
+
       if (note.type === 'flick') {
         this.sound.playSfx('spinTick', 0.88);
-        if (didFlick && absD <= this.perfectPlusSec) this._registerHit('PERFECT+', 350, pt.x, pt.y, '#ffd166', '', note.angle);
-        else if (didFlick || absD <= this.perfectSec) this._registerHit('PERFECT', 320, pt.x, pt.y, '#05d594', '', note.angle);
-        else this._registerHit('GOOD', 180, pt.x, pt.y, '#38bdf8', timingTag, note.angle);
+        if ((didFlick || Math.abs(this.steerVel) > 1.0) && absD <= this.perfectPlusSec) {
+          this._registerHit('PERFECT+', 350, hx, hy, '#ffd166', '', scrAng);
+        } else if (didFlick || Math.abs(this.steerVel) > 1.0 || absD <= this.perfectSec) {
+          this._registerHit('PERFECT', 320, hx, hy, '#05d594', '', scrAng);
+        } else {
+          this._registerHit('GOOD', 180, hx, hy, '#38bdf8', timingTag, scrAng);
+        }
         return;
       }
 
       this.sound.playSfx(absD <= this.perfectSec ? 'dashAir' : 'hitGood', 0.8);
-      if (absD <= this.perfectPlusSec) this._registerHit('PERFECT+', 320, pt.x, pt.y, '#ffd166', '', note.angle);
-      else if (absD <= this.perfectSec) this._registerHit('PERFECT', 300, pt.x, pt.y, '#05d594', '', note.angle);
-      else if (absD <= this.goodSec) this._registerHit('GOOD', 160, pt.x, pt.y, '#38bdf8', timingTag, note.angle);
-      else this._registerMiss(pt.x, pt.y);
+      if (absD <= this.perfectPlusSec) this._registerHit('PERFECT+', 320, hx, hy, '#ffd166', '', scrAng);
+      else if (absD <= this.perfectSec) this._registerHit('PERFECT', 300, hx, hy, '#05d594', '', scrAng);
+      else if (absD <= this.goodSec) this._registerHit('GOOD', 160, hx, hy, '#38bdf8', timingTag, scrAng);
+      else this._registerMiss(hx, hy);
     }
 
-    _registerHit(label, basePts, x, y, color, subTag = '', flareAngle = Math.PI * 0.5) {
+    _registerHit(label, basePts, x, y, color, subTag = '', flareAngle = 0) {
       this.combo++;
       if (this.combo > this.maxCombo) this.maxCombo = this.combo;
       if (label === 'PERFECT' || label === 'PERFECT+') this.perfect++;
@@ -536,7 +534,6 @@
 
       this.runnerMood = 'happy';
       this.moodTimer = 0.28;
-      this.catchFlash = 1;
 
       if (this.ringFlares.length < 12) {
         this.ringFlares.push({ angle: flareAngle, color, alpha: 1 });
@@ -558,7 +555,7 @@
       }
 
       this._spawnParticles(x, y, color, label.startsWith('PERFECT') ? 10 : 6);
-      this.popups.push({ text: label, sub: subTag, color, x, y: y - 28, alpha: 1 });
+      this.popups.push({ text: label, sub: subTag, color, x, y: y - 24, alpha: 1 });
       if (this.combo > 0 && this.combo !== this.lastMilestone &&
           (this.combo === 25 || this.combo === 50 || this.combo % 50 === 0)) {
         this.lastMilestone = this.combo;
@@ -573,7 +570,7 @@
       this._emitHud();
     }
 
-    _registerMiss(x, y) {
+    _registerMiss(x, y, label = 'MISS') {
       this.combo = 0;
       this.lastMilestone = 0;
       this.miss++;
@@ -581,7 +578,7 @@
       this.runnerMood = 'miss';
       this.moodTimer = 0.36;
       this.screenShake = 5;
-      this.popups.push({ text: 'MISS', sub: '', color: '#f43f5e', x, y: y - 24, alpha: 1 });
+      this.popups.push({ text: label, sub: '', color: '#f43f5e', x, y: y - 22, alpha: 1 });
       this._emitHud();
 
       if (this.hp <= 0 && !this.noFail && !this.finished) {
@@ -644,27 +641,6 @@
       });
     }
 
-    _catchScreenPos(worldAngle, progress) {
-      const scrAng = Math.PI * 0.5 + (worldAngle - this.stageAngle);
-      const r = this.ringR * Math.pow(Math.max(0, progress), 2.1);
-      return {
-        x: this.cx + Math.cos(scrAng) * r,
-        y: this.cy + Math.sin(scrAng) * r,
-        r,
-        scrAng
-      };
-    }
-
-    _thumbScreenPos(fixedAngle, progress) {
-      const r = this.ringR * Math.pow(Math.max(0, progress), 2.1);
-      return {
-        x: this.cx + Math.cos(fixedAngle) * r,
-        y: this.cy + Math.sin(fixedAngle) * r,
-        r,
-        scrAng: fixedAngle
-      };
-    }
-
     _tick(nowMs) {
       if (!this.running || this.paused) return;
 
@@ -674,12 +650,12 @@
       const songTime = this.sound.getSongTime();
 
       if (this.keysDown.has('ArrowLeft') || this.keysDown.has('KeyA')) {
-        this.touchSteerOffset = clamp(this.touchSteerOffset - dt * 3.4, Math.PI * 0.5 - 1.9, Math.PI * 0.5 + 1.9);
-        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, Math.PI * 0.5 - 1.95, Math.PI * 0.5 + 1.95);
+        this.touchSteerOffset = clamp(this.touchSteerOffset - dt * 2.6, -1.45, 1.45);
+        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, -1.65, 1.65);
       }
       if (this.keysDown.has('ArrowRight') || this.keysDown.has('KeyD')) {
-        this.touchSteerOffset = clamp(this.touchSteerOffset + dt * 3.4, Math.PI * 0.5 - 1.9, Math.PI * 0.5 + 1.9);
-        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, Math.PI * 0.5 - 1.95, Math.PI * 0.5 + 1.95);
+        this.touchSteerOffset = clamp(this.touchSteerOffset + dt * 2.6, -1.45, 1.45);
+        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, -1.65, 1.65);
       }
 
       const prevStage = this.stageAngle;
@@ -706,66 +682,92 @@
         if (n.judged) continue;
 
         if (n.type === 'catch') {
-          if (songTime >= n.time - 0.004 && songTime <= n.time + this.goodSec) {
-            if (angleDiff(n.angle, this.stageAngle) <= this.catchHalfArc) {
-              n.judged = true;
-              n.hit = true;
-              this.sound.playSfx('sliderTick', 0.8);
-              this._registerHit('PERFECT+', 300, this.cx, this.cy + this.ringR, '#ffd166', 'CATCH', Math.PI * 0.5);
-              continue;
-            }
+          const scrAng = wrapPi(n.angle - this.stageAngle);
+          const inLeftZone = angleDiff(scrAng, Math.PI) <= this.catchHalfArc;
+          const inRightZone = angleDiff(scrAng, 0) <= this.catchHalfArc;
+          if (songTime >= n.time - 0.004 && songTime <= n.time + this.goodSec && (inLeftZone || inRightZone)) {
+            n.judged = true;
+            n.hit = true;
+            const zoneAng = inLeftZone ? Math.PI : 0;
+            const cxPos = this.cx + Math.cos(zoneAng) * this.ringR;
+            const cyPos = this.cy + Math.sin(zoneAng) * this.ringR;
+            this.sideFlash[inLeftZone ? 0 : 1] = 1;
+            this.sound.playSfx('sliderTick', 0.8);
+            this._registerHit('PERFECT+', 300, cxPos, cyPos, '#ff4757', 'CATCH', zoneAng);
+            continue;
           }
           if (songTime > n.time + this.goodSec) {
             n.judged = true;
-            this._registerMiss(this.cx, this.cy + this.ringR);
+            const mx = this.cx + Math.cos(scrAng) * this.ringR;
+            const my = this.cy + Math.sin(scrAng) * this.ringR;
+            this._registerMiss(mx, my);
           }
           continue;
         }
 
         if (n.type === 'rotate') {
           if (songTime >= n.time - 0.05 && songTime <= n.time + this.goodSec) {
-            if (this.steerVel * n.dir > 1.25) {
+            if (this.steerVel * n.dir > 0.95) {
               n.judged = true;
               n.hit = true;
-              this.ringZoomPulse = 0.032;
+              this.ringZoomPulse = 0.035;
               this.sound.playSfx('spinTick', 0.92);
-              this._registerHit('PERFECT+', 360, this.cx, this.cy + this.ringR, '#ffd166', 'ROTATE!', Math.PI * 0.5);
+              this._registerHit('PERFECT+', 360, this.cx, this.cy - this.ringR * 0.55, '#ffd166', 'ROTATE!', 0);
               continue;
             }
           }
           if (songTime > n.time + this.missSec) {
             n.judged = true;
-            this._registerMiss(this.cx, this.cy + this.ringR);
+            this._registerMiss(this.cx, this.cy - this.ringR * 0.55);
           }
           continue;
         }
 
         if (n.type === 'hold') {
           if (songTime >= n.time && songTime <= n.endTime) {
-            const prog = Math.max(0, Math.min(1, (songTime - n.time) / Math.max(0.05, n.endTime - n.time)));
-            const curAng = lerpAngle(n.angle, n.endAngle, prog);
-            if (angleDiff(curAng, this.stageAngle) <= this.catchHalfArc * 1.15) {
-              n.hit = true;
-              n.releaseGrace = 0;
-              if (songTime - n.lastTickTime >= 0.12) {
-                n.lastTickTime = songTime;
-                this.combo++;
-                if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-                this.score += this.feverActive ? 170 : 85;
-                this.sound.playSfx('sliderTick', 0.65);
-                this._spawnParticles(this.cx, this.cy + this.ringR, '#38bdf8', 3);
-                this._emitHud();
+            if (n.holding) {
+              const prog = Math.max(0, Math.min(1, (songTime - n.time) / Math.max(0.05, n.endTime - n.time)));
+              const curAng = wrapPi(lerpAngle(n.angle, n.endAngle, prog) - this.stageAngle);
+              const sideIdx = Math.cos(curAng) <= 0 ? 0 : 1;
+              const hx = this.cx + Math.cos(curAng) * this.ringR;
+              const hy = this.cy + Math.sin(curAng) * this.ringR;
+
+              if (this.activeSideHold[0] <= 0 && this.activeSideHold[1] <= 0) {
+                n.releaseGrace += dt;
+                if (n.releaseGrace > 0.12) {
+                  n.holding = false;
+                  n.judged = true;
+                  this._registerMiss(hx, hy, 'LEPAS');
+                }
+              } else {
+                n.releaseGrace = 0;
+                this.sideFlash[sideIdx] = Math.max(this.sideFlash[sideIdx], 0.55);
+                if (songTime - n.lastTickTime >= 0.12) {
+                  n.lastTickTime = songTime;
+                  this.combo++;
+                  if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+                  this.score += this.feverActive ? 170 : 85;
+                  this.sound.playSfx('sliderTick', 0.65);
+                  this._spawnParticles(hx, hy, '#38bdf8', 3);
+                  this._emitHud();
+                }
               }
-            } else if (n.hit) {
-              n.releaseGrace += dt;
+            } else if (songTime - n.time > this.missSec) {
+              n.judged = true;
+              const scrAng = wrapPi(n.angle - this.stageAngle);
+              this._registerMiss(this.cx + Math.cos(scrAng) * this.ringR, this.cy + Math.sin(scrAng) * this.ringR);
             }
           } else if (songTime > n.endTime) {
             n.judged = true;
-            if (n.hit) {
+            const scrEnd = wrapPi(n.endAngle - this.stageAngle);
+            const ex = this.cx + Math.cos(scrEnd) * this.ringR;
+            const ey = this.cy + Math.sin(scrEnd) * this.ringR;
+            if (n.holding || n.hit) {
+              n.holding = false;
               this.sound.playSfx('hitPerfect', 0.75);
-              this._registerHit('PERFECT', 240, this.cx, this.cy + this.ringR, '#05d594', '', Math.PI * 0.5);
+              this._registerHit('PERFECT+', 240, ex, ey, '#ffd166', '', scrEnd);
             } else {
-              this._registerMiss(this.cx, this.cy + this.ringR);
+              this._registerMiss(ex, ey);
             }
           }
           continue;
@@ -773,8 +775,8 @@
 
         if (songTime > n.time + this.missSec) {
           n.judged = true;
-          const pt = this._thumbScreenPos(n.angle, 1);
-          this._registerMiss(pt.x, pt.y);
+          const scrAng = wrapPi(n.angle - this.stageAngle);
+          this._registerMiss(this.cx + Math.cos(scrAng) * this.ringR, this.cy + Math.sin(scrAng) * this.ringR);
         }
       }
 
@@ -797,7 +799,6 @@
         return;
       }
 
-      this.catchFlash = Math.max(0, this.catchFlash - dt * 5.2);
       this.sideFlash[0] = Math.max(0, this.sideFlash[0] - dt * 5.2);
       this.sideFlash[1] = Math.max(0, this.sideFlash[1] - dt * 5.2);
       this.ringZoomPulse *= Math.exp(-12 * dt);
@@ -844,12 +845,13 @@
       ctx.fillStyle = this.feverActive ? this._bgFeverGrad : this._bgGrad;
       ctx.fillRect(0, 0, w, h);
 
+      // 3D Starfield rotates directly with single unified world stageAngle
       const maxDist = Math.max(w, h) * 0.65;
       const warpMult = (this.feverActive ? 2.4 : 1.0) + spec.bass * 0.9;
       for (const s of this.stars) {
         s.dist += s.spd * dt * warpMult;
         if (s.dist > 1) s.dist = 0.06;
-        const ang = s.angle - this.stageAngle + Math.PI * 0.5;
+        const ang = s.angle - this.stageAngle;
         const r = Math.pow(s.dist, 1.7) * maxDist;
         const sx = this.cx + Math.cos(ang) * r;
         const sy = this.cy + Math.sin(ang) * r;
@@ -860,161 +862,187 @@
       }
     }
 
+    _drawCatchArrows(ctx, outerR, centerAng, pointInwardDir) {
+      const rTip = outerR + 10;
+      const rBase = outerR + 22;
+      const perp = centerAng + Math.PI * 0.5;
+      for (const sideOff of [-0.09, 0.09]) {
+        const a = centerAng + sideOff;
+        const tx = this.cx + Math.cos(a) * rTip;
+        const ty = this.cy + Math.sin(a) * rTip;
+        const bx = this.cx + Math.cos(a) * rBase;
+        const by = this.cy + Math.sin(a) * rBase;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(bx + Math.cos(perp) * 6 * pointInwardDir, by + Math.sin(perp) * 6 * pointInwardDir);
+        ctx.lineTo(bx - Math.cos(perp) * 6 * pointInwardDir, by - Math.sin(perp) * 6 * pointInwardDir);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
     _renderStarRing(ctx, songTime, spec) {
       const beatFrac = Math.max(0, ((songTime * this.bpm) / 60) % 1);
       const beatPulse = Math.pow(1 - beatFrac, 2.5);
-      const outerR = this.ringR + beatPulse * 4;
+      const outerR = this.ringR + beatPulse * 3.5;
 
-      // Concentric 3D warp depth circles zooming out cleanly
+      // Concentric beat-synced 3D depth rings
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
       ctx.lineWidth = 1.2;
       for (let i = 0; i < 4; i++) {
-        const dFrac = (beatFrac * 0.25 + i * 0.25) % 1;
-        const rRing = outerR * Math.pow(dFrac, 2.1);
-        if (rRing > 24) {
+        const uRing = (i * 0.25 + (1 - beatFrac) * 0.25) % 1;
+        const rRing = this._projectRadius(uRing);
+        ctx.beginPath();
+        ctx.arc(this.cx, this.cy, rRing, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Rotating horizon spokes (rotated with world)
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.11)';
+      ctx.lineWidth = 1.2;
+      for (let i = 0; i < 12; i++) {
+        const a = (i * Math.PI) / 6 - this.stageAngle;
+        ctx.beginPath();
+        ctx.moveTo(this.cx + Math.cos(a) * (outerR * 0.09), this.cy + Math.sin(a) * (outerR * 0.09));
+        ctx.lineTo(this.cx + Math.cos(a) * outerR, this.cy + Math.sin(a) * outerR);
+        ctx.stroke();
+      }
+
+      // Stationary Left (PI) & Right (0) Active Thumb Fan Sectors
+      const activeSectorSpan = 0.72; // +/-41 deg fan around 9 o'clock & 3 o'clock
+      const sectors = [
+        { center: Math.PI, flash: this.sideFlash[0] },
+        { center: 0, flash: this.sideFlash[1] }
+      ];
+      for (const sec of sectors) {
+        const sA = sec.center - activeSectorSpan;
+        const eA = sec.center + activeSectorSpan;
+        ctx.fillStyle = sec.flash > 0 ? 'rgba(56, 189, 248, 0.14)' : 'rgba(56, 189, 248, 0.06)';
+        ctx.beginPath();
+        ctx.moveTo(this.cx, this.cy);
+        ctx.arc(this.cx, this.cy, outerR, sA, eA);
+        ctx.closePath();
+        ctx.fill();
+
+        // Active sector highlight along outer Judgment Ring
+        ctx.strokeStyle = sec.flash > 0 ? '#38bdf8' : 'rgba(56, 189, 248, 0.55)';
+        ctx.lineWidth = 6 + sec.flash * 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(this.cx, this.cy, outerR, sA, eA);
+        ctx.stroke();
+
+        // Twin White Catch Lane radial lines framing the Catch Zone
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+        ctx.lineWidth = 2;
+        for (const bound of [-this.catchHalfArc, this.catchHalfArc]) {
+          const a = sec.center + bound;
           ctx.beginPath();
-          ctx.arc(this.cx, this.cy, rRing, 0, Math.PI * 2);
+          ctx.moveTo(this.cx + Math.cos(a) * (outerR * 0.14), this.cy + Math.sin(a) * (outerR * 0.14));
+          ctx.lineTo(this.cx + Math.cos(a) * outerR, this.cy + Math.sin(a) * outerR);
           ctx.stroke();
         }
       }
 
-      // Rotating horizon spokes
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.12)';
-      ctx.lineWidth = 1.2;
-      for (let i = 0; i < 12; i++) {
-        const a = (i * Math.PI) / 6 - this.stageAngle + Math.PI * 0.5;
-        ctx.beginPath();
-        ctx.moveTo(this.cx + Math.cos(a) * 26, this.cy + Math.sin(a) * 26);
-        ctx.lineTo(this.cx + Math.cos(a) * outerR, this.cy + Math.sin(a) * outerR);
-        ctx.stroke();
-      }
-
-      // Catch Gate boundary rails
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.26)';
-      ctx.lineWidth = 2;
-      for (const bound of [-this.catchHalfArc, this.catchHalfArc]) {
-        const a = Math.PI * 0.5 + bound;
-        ctx.beginPath();
-        ctx.moveTo(this.cx + Math.cos(a) * 26, this.cy + Math.sin(a) * 26);
-        ctx.lineTo(this.cx + Math.cos(a) * outerR, this.cy + Math.sin(a) * outerR);
-        ctx.stroke();
-      }
-
-      // Left / Right Thumb tap zones on judgment ring
-      const zones = [
-        { s: Math.PI * 0.65, e: Math.PI * 0.93, fl: this.sideFlash[0] },
-        { s: Math.PI * 0.07, e: Math.PI * 0.35, fl: this.sideFlash[1] }
-      ];
-      for (const z of zones) {
-        ctx.strokeStyle = z.fl > 0 ? '#38bdf8' : 'rgba(56, 189, 248, 0.28)';
-        ctx.lineWidth = 8 + z.fl * 6;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.arc(this.cx, this.cy, outerR, z.s, z.e);
-        ctx.stroke();
-      }
-
-      // Outer Judgment Ring
-      ctx.strokeStyle = this.feverActive ? 'rgba(255, 209, 102, 0.55)' : 'rgba(255, 255, 255, 0.24)';
+      // Outer 360 Judgment Ring
+      ctx.strokeStyle = this.feverActive ? 'rgba(255, 209, 102, 0.55)' : 'rgba(255, 255, 255, 0.25)';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.arc(this.cx, this.cy, outerR, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Inner portal core backdrop
-      ctx.fillStyle = this.feverActive ? 'rgba(255, 209, 102, 0.20)' : 'rgba(13, 24, 42, 0.72)';
+      // White inward Catch alignment arrows outside Left (▶) and Right (◀) rim
+      this._drawCatchArrows(ctx, outerR, Math.PI, 1);
+      this._drawCatchArrows(ctx, outerR, 0, 1);
+
+      // Center Horizon Portal core
+      ctx.fillStyle = this.feverActive ? 'rgba(255, 209, 102, 0.22)' : 'rgba(13, 24, 42, 0.80)';
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, 29 + spec.bass * 6, 0, Math.PI * 2);
+      ctx.arc(this.cx, this.cy, 28 + spec.bass * 5, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = this.feverActive ? '#ffd166' : 'rgba(56, 189, 248, 0.55)';
       ctx.lineWidth = 2;
       ctx.stroke();
-
-      // Bottom unobstructed Catch Gate arc centered at PI/2
-      const arcStart = Math.PI * 0.5 - this.catchHalfArc;
-      const arcEnd = Math.PI * 0.5 + this.catchHalfArc;
-
-      ctx.strokeStyle = this.feverActive ? 'rgba(255, 209, 102, 0.44)' : 'rgba(5, 213, 148, 0.38)';
-      ctx.lineWidth = 18 + this.catchFlash * 7;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.arc(this.cx, this.cy, outerR, arcStart, arcEnd);
-      ctx.stroke();
-
-      ctx.strokeStyle = this.feverActive ? '#ffd166' : '#05d594';
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.arc(this.cx, this.cy, outerR, arcStart, arcEnd);
-      ctx.stroke();
     }
 
     _renderNotes(ctx, songTime) {
-      // 1. Draw connected Catch Rail Spline linking consecutive catch gems in each catchChainId
-      let prevChainNote = null;
+      // 1. Connected white Catch Rail spline per catchChainId
+      let prevCatch = null;
       for (const n of this.notes) {
         if (n.judged || n.type !== 'catch') {
-          if (n.type !== 'catch') prevChainNote = null;
+          if (n.type !== 'catch') prevCatch = null;
           continue;
         }
-        const prog = 1 - (n.time - songTime) / this.approachSec;
-        if (prog >= 0 && prog <= 1.12) {
-          if (prevChainNote && prevChainNote.catchChainId && prevChainNote.catchChainId === n.catchChainId) {
-            const pPrev = 1 - (prevChainNote.time - songTime) / this.approachSec;
-            if (pPrev >= 0 && pPrev <= 1.12) {
-              const ptA = this._catchScreenPos(prevChainNote.angle, pPrev);
-              const ptB = this._catchScreenPos(n.angle, prog);
-              ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+        const u = (n.time - songTime) / this.approachSec;
+        if (u <= 1.0 && u >= -0.20) {
+          const r = this._projectRadius(u);
+          const scrA = n.angle - this.stageAngle;
+          if (prevCatch && prevCatch.catchChainId && prevCatch.catchChainId === n.catchChainId) {
+            const uPrev = (prevCatch.time - songTime) / this.approachSec;
+            if (uPrev <= 1.0 && uPrev >= -0.20) {
+              const rPrev = this._projectRadius(uPrev);
+              const scrPrev = prevCatch.angle - this.stageAngle;
+              ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
               ctx.lineWidth = 3;
               ctx.beginPath();
-              ctx.moveTo(ptA.x, ptA.y);
-              ctx.lineTo(ptB.x, ptB.y);
+              ctx.moveTo(this.cx + Math.cos(scrPrev) * rPrev, this.cy + Math.sin(scrPrev) * rPrev);
+              ctx.lineTo(this.cx + Math.cos(scrA) * r, this.cy + Math.sin(scrA) * r);
               ctx.stroke();
             }
           }
-          prevChainNote = n;
+          prevCatch = n;
         }
       }
 
-      // 2. Dual-Thumb Chord golden connecting arc
+      // 2. Dual-Thumb Chord golden connecting line
       for (let i = 0; i < this.notes.length - 1; i++) {
         const a = this.notes[i];
         const b = this.notes[i + 1];
         if (!a.judged && !b.judged && a.chordGroup && b.chordGroup && a.chordGroup === b.chordGroup) {
-          const prog = 1 - (a.time - songTime) / this.approachSec;
-          if (prog >= 0 && prog <= 1.1) {
-            const pA = this._thumbScreenPos(a.angle, prog);
-            const pB = this._thumbScreenPos(b.angle, prog);
-            ctx.strokeStyle = 'rgba(255, 209, 102, 0.72)';
-            ctx.lineWidth = 2.8;
+          const u = (a.time - songTime) / this.approachSec;
+          if (u <= 1.0 && u >= -0.12) {
+            const r = this._projectRadius(u);
+            const sA = a.angle - this.stageAngle;
+            const sB = b.angle - this.stageAngle;
+            ctx.strokeStyle = 'rgba(255, 209, 102, 0.65)';
+            ctx.lineWidth = 2.4;
             ctx.beginPath();
-            ctx.moveTo(pA.x, pA.y);
-            ctx.lineTo(pB.x, pB.y);
+            ctx.moveTo(this.cx + Math.cos(sA) * r, this.cy + Math.sin(sA) * r);
+            ctx.lineTo(this.cx + Math.cos(sB) * r, this.cy + Math.sin(sB) * r);
             ctx.stroke();
           }
         }
       }
 
-      // 3. Draw active notes
+      // 3. Active Notes in unified rotating coordinates
       for (const n of this.notes) {
         if (n.judged) continue;
 
         if (n.type === 'hold') {
-          const headProg = 1 - (n.time - songTime) / this.approachSec;
-          const tailProg = 1 - (n.endTime - songTime) / this.approachSec;
-          if (headProg < 0 || tailProg > 1.1) continue;
+          const uHead = n.holding ? 0 : (n.time - songTime) / this.approachSec;
+          const uTail = (n.endTime - songTime) / this.approachSec;
+          if (uTail > 1.0 || uHead < -0.20) continue;
+
+          const startT = Math.max(n.holding ? songTime : n.time, songTime + this.approachSec * -0.15);
+          const clampEndT = Math.min(n.endTime, songTime + this.approachSec);
+          if (clampEndT <= startT) continue;
 
           const steps = 16;
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.75)';
+          const dur = Math.max(0.05, n.endTime - n.time);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
           ctx.lineWidth = 11;
           ctx.lineCap = 'round';
           ctx.beginPath();
           for (let s = 0; s <= steps; s++) {
-            const f = s / steps;
-            const p = Math.max(0.02, Math.min(1.04, headProg + (tailProg - headProg) * f));
-            const a = lerpAngle(n.angle, n.endAngle, f);
-            const pt = this._catchScreenPos(a, p);
-            if (s === 0) ctx.moveTo(pt.x, pt.y);
-            else ctx.lineTo(pt.x, pt.y);
+            const tS = startT + ((clampEndT - startT) * s) / steps;
+            const uS = (tS - songTime) / this.approachSec;
+            const rS = this._projectRadius(uS);
+            const aS = lerpAngle(n.angle, n.endAngle, Math.max(0, Math.min(1, (tS - n.time) / dur))) - this.stageAngle;
+            const px = this.cx + Math.cos(aS) * rS;
+            const py = this.cy + Math.sin(aS) * rS;
+            if (s === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
           }
           ctx.stroke();
 
@@ -1022,26 +1050,25 @@
           ctx.lineWidth = 3;
           ctx.stroke();
 
-          if (headProg >= 0 && headProg <= 1.05) {
-            const hp = this._catchScreenPos(n.angle, headProg);
-            ctx.fillStyle = '#ffffff';
-            ctx.beginPath();
-            ctx.arc(hp.x, hp.y, 11 * (0.4 + headProg * 0.7), 0, Math.PI * 2);
-            ctx.fill();
-          }
+          const hAng = lerpAngle(n.angle, n.endAngle, n.holding ? Math.max(0, Math.min(1, (songTime - n.time) / dur)) : 0) - this.stageAngle;
+          const hR = this._projectRadius(Math.max(0, uHead));
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(this.cx + Math.cos(hAng) * hR, this.cy + Math.sin(hAng) * hR, 10, 0, Math.PI * 2);
+          ctx.fill();
           continue;
         }
 
-        const prog = 1 - (n.time - songTime) / this.approachSec;
-        if (prog < 0 || prog > 1.15) continue;
+        const u = (n.time - songTime) / this.approachSec;
+        if (u > 1.0 || u < -0.22) continue;
 
-        const fadeAlpha = prog < 0.14 ? (prog / 0.14) : 1;
+        const fadeAlpha = u > 0.85 ? Math.max(0, (1.0 - u) / 0.15) : 1;
 
         if (n.type === 'rotate') {
-          const arrowCol = n.dir > 0 ? '#f43f5e' : '#38bdf8';
-          const arcR = this.ringR + 24 + (1 - Math.min(1, prog)) * 32;
-          const baseAng = n.dir > 0 ? Math.PI * 0.08 : Math.PI * 0.92;
-          const sweep = n.dir * 0.72;
+          const arrowCol = n.dir > 0 ? '#ff4757' : '#38bdf8';
+          const arcR = this.ringR + 24 + Math.max(0, u) * 30;
+          const baseAng = n.dir > 0 ? -Math.PI * 0.28 : -Math.PI * 0.72;
+          const sweep = n.dir * 0.85;
           const endA = baseAng + sweep;
 
           ctx.save();
@@ -1053,7 +1080,6 @@
           ctx.arc(this.cx, this.cy, arcR, Math.min(baseAng, endA), Math.max(baseAng, endA));
           ctx.stroke();
 
-          // Arrowhead at leading end
           const tipX = this.cx + Math.cos(endA) * arcR;
           const tipY = this.cy + Math.sin(endA) * arcR;
           ctx.translate(tipX, tipY);
@@ -1078,57 +1104,57 @@
           continue;
         }
 
-        const scale = 0.35 + Math.min(1, prog) * 0.85;
+        const r = this._projectRadius(u);
+        const scrAng = n.angle - this.stageAngle;
+        const depthScale = Math.max(0.25, r / this.ringR);
 
         if (n.type === 'catch') {
-          const pt = this._catchScreenPos(n.angle, prog);
-          const size = 14 * scale;
+          const px = this.cx + Math.cos(scrAng) * r;
+          const py = this.cy + Math.sin(scrAng) * r;
           ctx.save();
           ctx.globalAlpha = fadeAlpha;
-          ctx.fillStyle = '#ffd166';
+          ctx.fillStyle = '#ff4757';
           ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 2.2;
+          ctx.lineWidth = 2.4 * depthScale;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, size, 0, Math.PI * 2);
+          ctx.arc(px, py, 13 * depthScale, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
           ctx.restore();
           continue;
         }
 
-        // True Curved Arc Geometry for Thumb Tap & Flick Notes
-        const pt = this._thumbScreenPos(n.angle, prog);
-        const arcHalfSpan = 0.085;
-        const arcThick = Math.max(5, 13 * scale);
+        // Curved Arc Tap / Flick note rotated cleanly with unified world
+        const arcHalfSpan = 0.095;
+        const arcThick = Math.max(5, 13 * depthScale);
         ctx.save();
         ctx.globalAlpha = fadeAlpha;
 
         if (n.type === 'flick') {
-          ctx.strokeStyle = '#f43f5e';
+          ctx.strokeStyle = '#ff3b7f';
           ctx.lineWidth = arcThick + 3;
           ctx.lineCap = 'round';
           ctx.beginPath();
-          ctx.arc(this.cx, this.cy, pt.r, n.angle - arcHalfSpan, n.angle + arcHalfSpan);
+          ctx.arc(this.cx, this.cy, r, scrAng - arcHalfSpan, scrAng + arcHalfSpan);
           ctx.stroke();
 
           ctx.strokeStyle = '#ffd166';
           ctx.lineWidth = 3;
           ctx.beginPath();
-          ctx.arc(this.cx, this.cy, pt.r, n.angle - arcHalfSpan * 0.75, n.angle + arcHalfSpan * 0.75);
+          ctx.arc(this.cx, this.cy, r, scrAng - arcHalfSpan * 0.72, scrAng + arcHalfSpan * 0.72);
           ctx.stroke();
         } else {
-          const col = n.chordGroup ? '#ffd166' : '#38bdf8';
-          ctx.strokeStyle = col;
-          ctx.lineWidth = arcThick;
+          ctx.strokeStyle = n.chordGroup ? '#ffd166' : '#38bdf8';
+          ctx.lineWidth = n.chordGroup ? arcThick + 2.5 : arcThick;
           ctx.lineCap = 'round';
           ctx.beginPath();
-          ctx.arc(this.cx, this.cy, pt.r, n.angle - arcHalfSpan, n.angle + arcHalfSpan);
+          ctx.arc(this.cx, this.cy, r, scrAng - arcHalfSpan, scrAng + arcHalfSpan);
           ctx.stroke();
 
           ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = Math.max(2, arcThick * 0.34);
+          ctx.lineWidth = Math.max(2, arcThick * 0.36);
           ctx.beginPath();
-          ctx.arc(this.cx, this.cy, pt.r, n.angle - arcHalfSpan * 0.85, n.angle + arcHalfSpan * 0.85);
+          ctx.arc(this.cx, this.cy, r, scrAng - arcHalfSpan * 0.85, scrAng + arcHalfSpan * 0.85);
           ctx.stroke();
         }
         ctx.restore();
@@ -1137,11 +1163,11 @@
 
     _renderCenterMascot(ctx, songTime, spec) {
       if (!global.AuraMascot) return;
-      const clampedTilt = Math.max(-0.45, Math.min(0.45, this.steerVel * 0.08));
+      const clampedTilt = Math.max(-0.45, Math.min(0.45, this.steerVel * 0.10));
       global.AuraMascot.draw(ctx, {
         x: this.cx,
         y: this.cy,
-        scale: 0.72,
+        scale: 0.70,
         songTime,
         variant: 'rotaeno',
         mood: this.runnerMood,
@@ -1166,7 +1192,7 @@
         ctx.lineWidth = 14 * fl.alpha;
         ctx.lineCap = 'round';
         ctx.beginPath();
-        ctx.arc(this.cx, this.cy, this.ringR, fl.angle - 0.15, fl.angle + 0.15);
+        ctx.arc(this.cx, this.cy, this.ringR, fl.angle - 0.16, fl.angle + 0.16);
         ctx.stroke();
         ctx.restore();
       }
@@ -1250,8 +1276,8 @@
 
       ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
       ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
-      ctx.textAlign = 'left';
-      ctx.fillText('TAP KIRI/KANAN • MIRINGKAN HP UTK CATCH & PANAH PUTAR', 16, h - 14);
+      ctx.textAlign = 'center';
+      ctx.fillText('TAP KIRI/KANAN • MIRINGKAN HP AGAR NOT MERAH MASUK PANAH ◀ ▶', w * 0.5, h - 14);
 
       if (songTime < 0) {
         ctx.font = '800 22px "Plus Jakarta Sans", sans-serif';
