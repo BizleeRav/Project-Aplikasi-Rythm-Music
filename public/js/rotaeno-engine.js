@@ -407,6 +407,7 @@
         ? soundEngine.getEnergySpectrum()
         : { bass: 0, mid: 0, high: 0 };
       const cam = rotationController.cameraAngleRad;
+      const activeSection = this._getActiveSection(songTime, chart, noteManager);
 
       ctx.save();
       ctx.scale(this.dpr, this.dpr);
@@ -420,16 +421,33 @@
       }
 
       this._renderBackdrop(ctx, songTime, dt, spec, cam, judgmentEngine.feverActive);
-      this._renderStarRing(ctx, songTime, chart, spec, cam, judgmentEngine.feverActive);
+      this._renderStarRing(ctx, songTime, chart, spec, cam, judgmentEngine.feverActive, activeSection);
       this._renderNotes(ctx, songTime, chart, noteManager, cam);
       this._renderCenterMascot(ctx, songTime, chart.bpm, spec, rotationController.angularVelocity, judgmentEngine.feverActive);
       this._renderEffects(ctx, dt);
-      this._renderHudHints(ctx, songTime, chart.duration, judgmentEngine.feverActive, gyroActive, showDebug);
+      this._renderHudHints(ctx, songTime, chart.duration, judgmentEngine.feverActive, gyroActive, showDebug, activeSection);
       if (showDebug && diagnostics) {
         this._renderDiagnostics(ctx, diagnostics);
       }
 
       ctx.restore();
+    }
+
+    _getActiveSection(songTime, chart, noteManager) {
+      if (noteManager) {
+        const next = noteManager.getNextUpcomingNote(songTime);
+        if (next && next.section && (next.time - songTime) <= chart.approachSec * 1.15) {
+          return next.section;
+        }
+      }
+      if (chart && Array.isArray(chart.sections)) {
+        for (const s of chart.sections) {
+          if (songTime >= s.startTime - chart.approachSec * 0.5 && songTime <= s.endTime + 0.35) {
+            return s.type;
+          }
+        }
+      }
+      return 'tap';
     }
 
     _renderBackdrop(ctx, songTime, dt, spec, cam, feverActive) {
@@ -467,7 +485,7 @@
       }
     }
 
-    _drawCatchArrows(ctx, outerR, centerAng, pointInwardDir) {
+    _drawCatchArrows(ctx, outerR, centerAng, pointInwardDir, color = '#ffffff') {
       const rTip = outerR + 10;
       const rBase = outerR + 22;
       const perp = centerAng + Math.PI * 0.5;
@@ -477,7 +495,7 @@
         const ty = this.cy + Math.sin(a) * rTip;
         const bx = this.cx + Math.cos(a) * rBase;
         const by = this.cy + Math.sin(a) * rBase;
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = color;
         ctx.beginPath();
         ctx.moveTo(tx, ty);
         ctx.lineTo(bx + Math.cos(perp) * 6 * pointInwardDir, by + Math.sin(perp) * 6 * pointInwardDir);
@@ -487,13 +505,18 @@
       }
     }
 
-    _renderStarRing(ctx, songTime, chart, spec, cam, feverActive) {
+    _renderStarRing(ctx, songTime, chart, spec, cam, feverActive, activeSection = 'tap') {
       const beatFrac = Math.max(0, ((songTime * chart.bpm) / 60) % 1);
       const beatPulse = Math.pow(1 - beatFrac, 2.5);
       const outerR = this.ringR + beatPulse * 3.5;
 
+      const isAimSection = activeSection === 'catch' || activeSection === 'rotate';
+      const railThemeColor = activeSection === 'rotate' ? '#a855f7' : (activeSection === 'catch' ? '#ff4757' : null);
+
       // Concentric beat-synced 3D depth rings
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+      ctx.strokeStyle = activeSection === 'rotate'
+        ? 'rgba(168, 85, 247, 0.12)'
+        : (activeSection === 'catch' ? 'rgba(255, 71, 87, 0.12)' : 'rgba(56, 189, 248, 0.08)');
       ctx.lineWidth = 1.2;
       for (let i = 0; i < 4; i++) {
         const uRing = (i * 0.25 + (1 - beatFrac) * 0.25) % 1;
@@ -514,7 +537,7 @@
         ctx.stroke();
       }
 
-      // Left (PI) & Right (0) Active Judgment Fan Zones + white Catch Rail lines
+      // Left (PI) & Right (0) Active Fan Zones & Aim Catch Rails
       const activeSectorSpan = 0.72;
       const sectors = [
         { center: Math.PI, flash: this.sideFlash[0] },
@@ -523,22 +546,42 @@
       for (const sec of sectors) {
         const sA = sec.center - activeSectorSpan;
         const eA = sec.center + activeSectorSpan;
-        ctx.fillStyle = sec.flash > 0 ? 'rgba(56, 189, 248, 0.14)' : 'rgba(56, 189, 248, 0.06)';
-        ctx.beginPath();
-        ctx.moveTo(this.cx, this.cy);
-        ctx.arc(this.cx, this.cy, outerR, sA, eA);
-        ctx.closePath();
-        ctx.fill();
 
-        ctx.strokeStyle = sec.flash > 0 ? '#38bdf8' : 'rgba(56, 189, 248, 0.55)';
-        ctx.lineWidth = 6 + sec.flash * 4;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.arc(this.cx, this.cy, outerR, sA, eA);
-        ctx.stroke();
+        if (!isAimSection) {
+          // Pure TAP section: highlight L/R tap button zones brightly
+          ctx.fillStyle = sec.flash > 0 ? 'rgba(56, 189, 248, 0.16)' : 'rgba(56, 189, 248, 0.07)';
+          ctx.beginPath();
+          ctx.moveTo(this.cx, this.cy);
+          ctx.arc(this.cx, this.cy, outerR, sA, eA);
+          ctx.closePath();
+          ctx.fill();
 
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
-        ctx.lineWidth = 2;
+          ctx.strokeStyle = sec.flash > 0 ? '#38bdf8' : 'rgba(56, 189, 248, 0.65)';
+          ctx.lineWidth = 6 + sec.flash * 4;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.arc(this.cx, this.cy, outerR, sA, eA);
+          ctx.stroke();
+        } else {
+          // Aim-Only Section (Garis Merah / Ungu): dim tap arcs, highlight Catch Target zone cleanly
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+          ctx.lineWidth = 2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.arc(this.cx, this.cy, outerR, sA, eA);
+          ctx.stroke();
+
+          ctx.fillStyle = activeSection === 'rotate' ? 'rgba(168, 85, 247, 0.14)' : 'rgba(255, 71, 87, 0.14)';
+          ctx.beginPath();
+          ctx.moveTo(this.cx, this.cy);
+          ctx.arc(this.cx, this.cy, outerR, sec.center - chart.catchHalfArcRad, sec.center + chart.catchHalfArcRad);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // Catch Lane radial target walls
+        ctx.strokeStyle = railThemeColor || 'rgba(255, 255, 255, 0.32)';
+        ctx.lineWidth = isAimSection ? 2.8 : 1.6;
         for (const bound of [-chart.catchHalfArcRad, chart.catchHalfArcRad]) {
           const a = sec.center + bound;
           ctx.beginPath();
@@ -549,27 +592,27 @@
       }
 
       // Outer 360 Judgment Ring
-      ctx.strokeStyle = feverActive ? 'rgba(255, 209, 102, 0.55)' : 'rgba(255, 255, 255, 0.25)';
-      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = railThemeColor || (feverActive ? 'rgba(255, 209, 102, 0.55)' : 'rgba(255, 255, 255, 0.25)');
+      ctx.lineWidth = isAimSection ? 3 : 2.5;
       ctx.beginPath();
       ctx.arc(this.cx, this.cy, outerR, 0, Math.PI * 2);
       ctx.stroke();
 
       // Orientation horizon tick on outer rim reflecting physical/logical world 0 rad
       const zeroMarker = CircularCoordinateSystem.worldToViewport(0, cam);
-      ctx.fillStyle = '#38bdf8';
+      ctx.fillStyle = railThemeColor || '#38bdf8';
       ctx.beginPath();
       ctx.arc(this.cx + Math.cos(zeroMarker) * (outerR + 4), this.cy + Math.sin(zeroMarker) * (outerR + 4), 4, 0, Math.PI * 2);
       ctx.fill();
 
-      this._drawCatchArrows(ctx, outerR, Math.PI, 1);
-      this._drawCatchArrows(ctx, outerR, 0, 1);
+      this._drawCatchArrows(ctx, outerR, Math.PI, 1, railThemeColor || '#ffffff');
+      this._drawCatchArrows(ctx, outerR, 0, 1, railThemeColor || '#ffffff');
 
       ctx.fillStyle = feverActive ? 'rgba(255, 209, 102, 0.22)' : 'rgba(13, 24, 42, 0.80)';
       ctx.beginPath();
       ctx.arc(this.cx, this.cy, 28 + spec.bass * 5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = feverActive ? '#ffd166' : 'rgba(56, 189, 248, 0.55)';
+      ctx.strokeStyle = railThemeColor || (feverActive ? '#ffd166' : 'rgba(56, 189, 248, 0.55)');
       ctx.lineWidth = 2;
       ctx.stroke();
     }
@@ -577,11 +620,11 @@
     _renderNotes(ctx, songTime, chart, noteManager, cam) {
       const notes = noteManager.getActiveNotes(songTime, chart.approachSec);
 
-      // 1. Connected white Catch Rail spline per catchChainId
+      // 1. Connected Glowing Red / Purple Steering Rail spline per catchChainId
       let prevCatch = null;
       for (const n of notes) {
         if (n.type !== 'catch') {
-          prevCatch = null;
+          if (n.type !== 'rotate' && n.type !== 'directional') prevCatch = null;
           continue;
         }
         const u = (n.time - songTime) / chart.approachSec;
@@ -593,11 +636,25 @@
             if (uPrev <= 1.0 && uPrev >= -0.20) {
               const rPrev = this._projectRadius(uPrev);
               const scrPrev = CircularCoordinateSystem.worldToViewport(prevCatch.angle, cam);
-              ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
-              ctx.lineWidth = 3;
+              const isPurple = n.railColor === 'purple';
+              const pxPrev = this.cx + Math.cos(scrPrev) * rPrev;
+              const pyPrev = this.cy + Math.sin(scrPrev) * rPrev;
+              const pxCur = this.cx + Math.cos(scrA) * r;
+              const pyCur = this.cy + Math.sin(scrA) * r;
+
+              ctx.lineCap = 'round';
+              ctx.strokeStyle = isPurple ? 'rgba(168, 85, 247, 0.65)' : 'rgba(255, 71, 87, 0.65)';
+              ctx.lineWidth = 12;
               ctx.beginPath();
-              ctx.moveTo(this.cx + Math.cos(scrPrev) * rPrev, this.cy + Math.sin(scrPrev) * rPrev);
-              ctx.lineTo(this.cx + Math.cos(scrA) * r, this.cy + Math.sin(scrA) * r);
+              ctx.moveTo(pxPrev, pyPrev);
+              ctx.lineTo(pxCur, pyCur);
+              ctx.stroke();
+
+              ctx.strokeStyle = isPurple ? '#f3e8ff' : '#ffe4e6';
+              ctx.lineWidth = 4;
+              ctx.beginPath();
+              ctx.moveTo(pxPrev, pyPrev);
+              ctx.lineTo(pxCur, pyCur);
               ctx.stroke();
             }
           }
@@ -680,9 +737,9 @@
         if (n.type === 'rotate' || n.type === 'directional') {
           const isDirectional = n.type === 'directional';
           const dir = n.direction || 1;
-          const baseCol = isDirectional
-            ? (dir > 0 ? '#f59e0b' : '#a855f7')
-            : (dir > 0 ? '#ff4757' : '#38bdf8');
+          const baseCol = n.railColor === 'purple'
+            ? '#a855f7'
+            : (isDirectional ? (dir > 0 ? '#f59e0b' : '#a855f7') : (dir > 0 ? '#ff4757' : '#38bdf8'));
           const arrowCol = n.wrongDirDetected ? '#f43f5e' : baseCol;
           const arcR = this.ringR + (isDirectional ? 18 : 26) + Math.max(0, u) * 28;
           const baseAng = dir > 0 ? -Math.PI * 0.28 : -Math.PI * 0.72;
@@ -727,8 +784,8 @@
           ctx.textAlign = 'center';
           ctx.fillStyle = arrowCol;
           const label = isDirectional
-            ? (dir > 0 ? 'TWIST CW >>' : '<< TWIST CCW')
-            : (dir > 0 ? 'PUTAR KANAN >>' : '<< PUTAR KIRI');
+            ? (dir > 0 ? 'ARAHIN KANAN >>' : '<< ARAHIN KIRI')
+            : (dir > 0 ? 'ARAHIN KANAN >>' : '<< ARAHIN KIRI');
           ctx.fillText(label, this.cx, this.cy - this.ringR + 22);
           ctx.restore();
           continue;
@@ -741,10 +798,11 @@
         if (n.type === 'catch') {
           const px = this.cx + Math.cos(scrAng) * r;
           const py = this.cy + Math.sin(scrAng) * r;
+          const isPurple = n.railColor === 'purple';
           ctx.save();
           ctx.globalAlpha = fadeAlpha;
-          ctx.fillStyle = '#ff4757';
-          ctx.strokeStyle = '#ffffff';
+          ctx.fillStyle = isPurple ? '#a855f7' : '#ff4757';
+          ctx.strokeStyle = isPurple ? '#f3e8ff' : '#ffffff';
           ctx.lineWidth = 2.4 * depthScale;
           ctx.beginPath();
           ctx.arc(px, py, 13 * depthScale, 0, Math.PI * 2);
@@ -883,7 +941,7 @@
       }
     }
 
-    _renderHudHints(ctx, songTime, duration, feverActive, gyroActive, showDebug) {
+    _renderHudHints(ctx, songTime, duration, feverActive, gyroActive, showDebug, activeSection = 'tap') {
       const w = this.width;
       const h = this.height;
       const pct = clamp(songTime / Math.max(1, duration), 0, 1);
@@ -891,6 +949,25 @@
       ctx.fillRect(0, h - 4, w, 4);
       ctx.fillStyle = feverActive ? '#ffd166' : '#05d594';
       ctx.fillRect(0, h - 4, w * pct, 4);
+
+      // Active Section Pill (Pure Tap vs Aim-Only Red / Purple Rails)
+      const secMeta = activeSection === 'catch'
+        ? { text: 'GARIS MERAH • ARAHIN HP AJA', col: '#ff4757', bg: 'rgba(69, 10, 20, 0.78)' }
+        : (activeSection === 'rotate'
+          ? { text: 'GARIS UNGU • ARAHIN HP AJA', col: '#c084fc', bg: 'rgba(46, 16, 75, 0.78)' }
+          : { text: 'TAP SECTION • TAP KIRI / KANAN', col: '#38bdf8', bg: 'rgba(10, 25, 47, 0.78)' });
+
+      ctx.fillStyle = secMeta.bg;
+      ctx.strokeStyle = secMeta.col;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.roundRect(this.cx - 118, 48, 236, 26, 13);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '800 10.5px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = secMeta.col;
+      ctx.fillText(secMeta.text, this.cx, 65);
 
       // Calibration / Gyro Reset Pill
       ctx.fillStyle = 'rgba(13, 19, 31, 0.82)';
@@ -917,9 +994,12 @@
       ctx.fillText('DBG', w - 161, 66);
 
       ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
       ctx.textAlign = 'center';
-      ctx.fillText('TAP KIRI/KANAN • MIRINGKAN HP AGAR NOT MERAH MASUK PANAH ◀ ▶', w * 0.5, h - 14);
+      const bottomHint = activeSection === 'tap'
+        ? 'SECTION TAP: CUKUP TAP SISI KIRI / KANAN (TANPA MIRINGIN)'
+        : 'SECTION GARIS MERAH / UNGU: CUKUP ARAHIN HP KE PANAH ◀ ▶ (TANPA TAP)';
+      ctx.fillText(bottomHint, w * 0.5, h - 14);
 
       if (songTime < 0) {
         ctx.font = '800 22px "Plus Jakarta Sans", sans-serif';
@@ -1193,7 +1273,7 @@
         const totalDy = t.clientY - st.startY;
         const dist = Math.hypot(totalDx, totalDy);
 
-        if (dist > 8) {
+        if (!this.sensorManager.hasHardwareSensor && dist > 8) {
           const deltaRad = (dx / Math.max(180, this.renderer.width * 0.42)) * Math.PI * 1.15 * this.calibration.sensitivity;
           this.rotation.applyManualDelta(deltaRad, songTime);
         }

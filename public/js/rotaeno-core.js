@@ -657,6 +657,7 @@
         goodMs: Number(this.raw.goodMs) || DEFAULT_TIMING_WINDOWS.goodMs,
         missMs: Number(this.raw.missMs) || DEFAULT_TIMING_WINDOWS.missMs
       };
+      this.sections = Array.isArray(this.raw.sections) ? this.raw.sections : [];
       this.notes = this._normalizeNotes(this.raw.notes || []);
     }
 
@@ -704,6 +705,8 @@
           flickDir: Number.isFinite(n.flickDir) ? n.flickDir : null,
           catchChainId: n.catchChainId || null,
           chordGroup: n.chordGroup || null,
+          section: n.section || null,
+          railColor: n.railColor || null,
           eventMeta: n.eventMeta || null
         });
       }
@@ -991,10 +994,11 @@
       this.chart = chartEngine;
     }
 
-    _sideMatchesScreenAngle(sideIdx, scrAng) {
+    _sideMatchesScreenAngle(sideIdx, scrAng, wideTolerance = false) {
       // sideIdx 0 = Left (PI), 1 = Right (0)
-      if (sideIdx === 0) return Math.cos(scrAng) <= 0.22;
-      return Math.cos(scrAng) >= -0.22;
+      const tol = wideTolerance ? 0.35 : 0.22;
+      if (sideIdx === 0) return Math.cos(scrAng) <= tol;
+      return Math.cos(scrAng) >= -tol;
     }
 
     /**
@@ -1016,7 +1020,7 @@
         if (n.judged || n.holding || n.type === 'catch' || n.type === 'rotate' || n.type === 'directional') continue;
 
         const scrAng = CircularCoordinateSystem.worldToViewport(n.angle, cam);
-        if (!this._sideMatchesScreenAngle(sideIdx, scrAng)) continue;
+        if (!this._sideMatchesScreenAngle(sideIdx, scrAng, n.section === 'tap')) continue;
 
         const dt = n.time - songTime;
         if (dt < -missSec) continue;

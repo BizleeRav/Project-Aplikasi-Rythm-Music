@@ -606,11 +606,11 @@ test('18. BeatAnalyzer integration (Rotaeno v8 + Orbital/MuseDash/Dreams zero-re
   const features = analyzer.analyzeAudioBuffer(fakeBuffer);
   assert.ok(features.bpm >= 60 && features.bpm <= 200, `BPM detected cleanly: ${features.bpm}`);
 
-  // Verify Rotaeno v8 structured output on Easy, Medium, Hard
+  // Verify Rotaeno v9 structured output on Easy, Medium, Hard
   for (const diff of ['easy', 'medium', 'hard']) {
     const rChart = analyzer.generateRotaenoChart(features, diff);
     assert.strictEqual(rChart.mode, 'rotaeno');
-    assert.strictEqual(rChart.version, 8);
+    assert.strictEqual(rChart.version, 9);
     assert.ok(rChart.notes.length > 8, `Rotaeno ${diff} must produce sufficient notes`);
     for (const n of rChart.notes) {
       assert.ok(Number.isFinite(n.beatIndex), 'every note has beatIndex');
@@ -655,6 +655,78 @@ test('18. BeatAnalyzer integration (Rotaeno v8 + Orbital/MuseDash/Dreams zero-re
   assert.ok(Number.isFinite(diag.continuousAngleDeg));
   assert.ok(Number.isFinite(diag.normalizedAngleDeg));
   assert.ok(diag.nextNote !== null);
+});
+
+// 19. Strict Rotaeno Section Separation (Pure Tap vs Aim-Only Red / Purple Rails)
+test('19. Strict Rotaeno section separation (pure Tap locked horizon vs Red/Purple aim-only rails)', () => {
+  const code = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'beat-analyzer.js'), 'utf8');
+  const sandbox = {
+    window: {},
+    Math,
+    Float32Array,
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} }
+  };
+  vm.runInNewContext(code, sandbox);
+  const analyzer = sandbox.window.beatAnalyzer;
+
+  const sampleRate = 44100;
+  const duration = 12;
+  const length = sampleRate * duration;
+  const pcm = new Float32Array(length);
+  for (let s = 0; s < length; s++) {
+    const t = s / sampleRate;
+    const beatFrac = (t * 2) % 1;
+    const kickEnv = beatFrac < 0.08 ? Math.exp(-beatFrac * 45) : 0;
+    const snareEnv = Math.abs(beatFrac - 0.5) < 0.05 ? Math.exp(-Math.abs(beatFrac - 0.5) * 55) : 0;
+    pcm[s] = kickEnv * Math.sin(TWO_PI * 75 * t) + snareEnv * Math.sin(TWO_PI * 1900 * t) * 0.7;
+  }
+  const features = analyzer.analyzeAudioBuffer({
+    sampleRate,
+    duration,
+    numberOfChannels: 1,
+    getChannelData: () => pcm
+  });
+
+  for (const diff of ['easy', 'medium', 'hard']) {
+    const chart = analyzer.generateRotaenoChart(features, diff);
+    assert.ok(Array.isArray(chart.sections) && chart.sections.length >= 2, `${diff} must produce sections`);
+
+    const secTypes = new Set(chart.notes.map(n => n.section));
+    assert.ok(secTypes.has('tap'), `${diff} has tap section`);
+    assert.ok(secTypes.has('catch'), `${diff} has red catch section`);
+    if (diff !== 'easy') {
+      assert.ok(secTypes.has('rotate'), `${diff} has purple rotate section`);
+    }
+
+    let tapAnchorHorizon = null;
+    for (let i = 0; i < chart.notes.length; i++) {
+      const n = chart.notes[i];
+      assert.ok(['tap', 'catch', 'rotate'].includes(n.section));
+
+      if (n.section === 'tap') {
+        assert.strictEqual(n.type, 'tap', 'tap section must NOT contain catch/rotate/hold/flick');
+        assert.strictEqual(n.railColor || null, null);
+        const h = n.eventMeta && Number.isFinite(n.eventMeta.horizonRad) ? n.eventMeta.horizonRad : null;
+        if (i > 0 && chart.notes[i - 1].section === 'tap' && tapAnchorHorizon !== null && h !== null) {
+          approxEqual(h, tapAnchorHorizon, 1e-4, 'horizon must stay locked inside pure tap section');
+        }
+        tapAnchorHorizon = h;
+      } else if (n.section === 'catch') {
+        tapAnchorHorizon = null;
+        assert.strictEqual(n.type, 'catch', 'Garis Merah catch section must contain ONLY catch notes');
+        assert.strictEqual(n.railColor, 'red');
+      } else if (n.section === 'rotate') {
+        tapAnchorHorizon = null;
+        assert.ok(['catch', 'rotate', 'directional'].includes(n.type), 'Garis Ungu section must contain ONLY steering notes');
+        assert.strictEqual(n.railColor, 'purple');
+      }
+
+      if (i > 0 && chart.notes[i - 1].section !== n.section) {
+        const gap = n.time - chart.notes[i - 1].time;
+        assert.ok(gap >= 0.35, `section boundary gap must be >= 0.35s, got ${gap}`);
+      }
+    }
+  }
 });
 
 const failedCount = results.filter(r => !r.ok).length;

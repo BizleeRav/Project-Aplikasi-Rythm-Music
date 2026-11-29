@@ -1,14 +1,14 @@
 {
-  "version": "1.8.0",
+  "version": "1.8.1",
   "desktop": {
-    "version": "1.8.0",
+    "version": "1.8.1",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "AuraBeat v1.8.0: Arsitektur Rotaeno modular penuh (CircularCoordinateSystem, Hardware IMU SensorManager, 4-tier Judgment, Directional/Rotate/Special notes, Diagnostics HUD & test suite lengkap)."
+    "notes": "AuraBeat v1.8.1: Pemisahan section Rotaeno murni (Tap section terpisah vs Garis Merah & Ungu khusus arahin HP, isolasi touch-gyro)."
   },
   "android": {
-    "versionCode": 13,
-    "versionName": "1.8.0",
+    "versionCode": 14,
+    "versionName": "1.8.1",
     "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
-    "notes": "AuraBeat v1.8.0: Arsitektur Rotaeno modular penuh (CircularCoordinateSystem, Hardware IMU SensorManager, 4-tier Judgment, Directional/Rotate/Special notes, Diagnostics HUD & test suite lengkap)."
+    "notes": "AuraBeat v1.8.1: Pemisahan section Rotaeno murni (Tap section terpisah vs Garis Merah & Ungu khusus arahin HP, isolasi touch-gyro)."
   }
 }
