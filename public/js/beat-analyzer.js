@@ -6,8 +6,8 @@
 (function (global) {
   'use strict';
 
-  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v9';
-  const CACHE_PREFIX = 'aurabeat_chart_v9_';
+  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v10';
+  const CACHE_PREFIX = 'aurabeat_chart_v10_';
   const MAX_CACHED_CHARTS = 40;
 
   const DIFFICULTY_PRESETS = {
@@ -754,20 +754,20 @@
     }
 
     /**
-     * Mobile Authentic Rotaeno Rotational Chart Generator (v9)
-     * Cleanly separates gameplay into dedicated, non-overlapping sections:
-     *  - 'tap' section   : Pure Left/Right tapping only (locked horizon, zero red/purple rails mixed in)
-     *  - 'catch' section : Pure Garis Merah aiming rail only (zero tap buttons, aim into arrows)
-     *  - 'rotate' section: Pure Garis Ungu steering rail + turn cues only (zero tap buttons)
+     * Mobile Authentic Rotaeno Rotational Chart Generator (v10)
+     * Prioritizes automatic steering rails ('catch') while keeping Tap light and isolating Turn Left/Right ('rotate'):
+     *  - 'catch' section : Dominant Garis Otomatis Merah (aim phone along glowing curve, zero tap/rotate clutter)
+     *  - 'rotate' section: Pure isolated Garis Geser Kanan / Kiri Ungu ONLY (zero catch rails, zero tap buttons)
+     *  - 'tap' section   : Light Tap section with locked horizon & reduced tap density (zero catch/rotate)
      */
     generateRotaenoChart(features, difficulty = 'medium') {
       const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
       const peaks = this._pickPeaks(features, difficulty);
 
       const sectionOrder = difficulty === 'easy'
-        ? ['tap', 'catch']
-        : ['tap', 'catch', 'tap', 'rotate'];
-      const phraseDur = clamp(features.beatPeriod * 5, 2.4, 3.8);
+        ? ['catch', 'catch', 'tap', 'catch']
+        : ['catch', 'rotate', 'catch', 'tap', 'catch'];
+      const phraseDur = clamp(features.beatPeriod * 4.5, 2.1, 3.6);
       const sectionGapSec = Math.max(0.45, features.beatPeriod * 0.90);
 
       const sortedStrengths = peaks.map(p => p.strength).sort((a, b) => b - a);
@@ -776,10 +776,12 @@
       const maxHorizon = difficulty === 'easy' ? 0.52 : (difficulty === 'medium' ? 0.85 : 1.05);
       const reqRot = difficulty === 'easy' ? 0.15 : (difficulty === 'medium' ? 0.17 : 0.20);
       const reqVel = difficulty === 'easy' ? 0.45 : (difficulty === 'medium' ? 0.52 : 0.62);
+      const minTapGap = difficulty === 'easy' ? 0.55 : (difficulty === 'medium' ? 0.42 : 0.32);
+      const minRotateGap = difficulty === 'hard' ? 0.78 : 0.95;
 
       const firstTime = peaks.length > 0 ? peaks[0].time : 0;
       let activeSecIdx = -1;
-      let activeSecType = 'tap';
+      let activeSecType = 'catch';
       let tapHorizon = 0;
       let steerHorizon = 0;
       let steerDir = 1;
@@ -788,6 +790,7 @@
       let prevSide = 'right';
       let sameSideCount = 0;
       let chordSeq = 0;
+      let lastTapTime = -10;
       let lastChordTime = -10;
       let lastTurnCueTime = -10;
       let turnCueInSec = 0;
@@ -816,20 +819,23 @@
         const secType = sectionOrder[secIdx % sectionOrder.length];
 
         if (secIdx !== activeSecIdx) {
-          // Enforce clean breathing gap whenever section changes
           if (notes.length > 0 && pk.time - lastNoteTime < sectionGapSec) {
             continue;
           }
           activeSecIdx = secIdx;
           activeSecType = secType;
           turnCueInSec = 0;
+          lastTurnCueTime = -10;
+          lastTapTime = -10;
           if (secType === 'tap') {
-            // Keep steady horizon during pure Tap section so phone stays comfortable
             tapHorizon = clamp(steerHorizon * 0.35, -0.35, 0.35);
-          } else {
+          } else if (secType === 'catch') {
             catchChainId += 1;
-            catchSide = (secIdx % 2 === 1) ? 'right' : 'left';
-            steerDir = (secIdx % 4 === 3) ? -1 : 1;
+            catchSide = (secIdx % 2 === 1) ? 'left' : 'right';
+            steerDir = (secIdx % 4 === 2) ? -1 : 1;
+            steerHorizon = clamp(steerHorizon, -maxHorizon * 0.65, maxHorizon * 0.65);
+          } else {
+            steerDir = (secIdx % 2 === 0) ? 1 : -1;
             steerHorizon = clamp(steerHorizon, -maxHorizon * 0.65, maxHorizon * 0.65);
           }
           sections.push({
@@ -845,7 +851,9 @@
         if (currentSectionObj) currentSectionObj.endTime = pk.time;
 
         if (activeSecType === 'tap') {
-          // Pure Left / Right tapping only — zero red/purple rails or rotate prompts
+          if (pk.time - lastTapTime < minTapGap) continue;
+          lastTapTime = pk.time;
+
           let side = pk.lowBand * 1.05 >= pk.highBand ? 'left' : 'right';
           if (side === prevSide) {
             sameSideCount++;
@@ -858,8 +866,7 @@
           }
           prevSide = side;
 
-          const minChordGap = difficulty === 'hard' ? 1.35 : 2.1;
-          if (preset.allowDouble && pk.strength >= chordThresh && pk.time - lastChordTime >= minChordGap) {
+          if (difficulty === 'hard' && preset.allowDouble && pk.strength >= chordThresh && pk.time - lastChordTime >= 2.2) {
             lastChordTime = pk.time;
             chordSeq++;
             notes.push({
@@ -897,7 +904,7 @@
           continue;
         }
 
-        // Smooth rotational path for Garis Merah ('catch') and Garis Ungu ('rotate')
+        // Smooth rotational horizon movement across steering sections
         const dtStep = notes.length > 0 ? Math.max(0.08, pk.time - lastNoteTime) : 0.25;
         const angleStep = clamp((dtStep / Math.max(0.2, features.beatPeriod)) * 0.22, 0.08, 0.34);
         steerHorizon += steerDir * angleStep;
@@ -910,7 +917,6 @@
         }
 
         if (activeSecType === 'catch') {
-          // Pure Garis Merah: ONLY red catch rail notes — zero tap/hold/flick/rotate buttons
           notes.push({
             id: notes.length + 1,
             type: 'catch',
@@ -926,39 +932,26 @@
           continue;
         }
 
-        // activeSecType === 'rotate' (Pure Garis Ungu — Aim / Steer Only, zero tap buttons)
-        const allowTurnCue = turnCueInSec < 2 && (pk.time - lastTurnCueTime) >= 1.15 && pk.strength >= chordThresh * 0.9;
-        if (allowTurnCue) {
-          lastTurnCueTime = pk.time;
-          turnCueInSec++;
-          const cueType = turnCueInSec % 2 === 1 ? 'rotate' : 'directional';
-          notes.push({
-            id: notes.length + 1,
-            type: cueType,
-            section: 'rotate',
-            railColor: 'purple',
-            time: pk.time,
-            side: steerDir > 0 ? 'right' : 'left',
-            angle: sectorAngle(steerHorizon, catchSide),
-            direction: steerDir,
-            dir: steerDir,
-            requiredRotationRad: reqRot,
-            minAngularVel: reqVel,
-            ...beatMeta(pk.time, 'purple-turn-cue', steerHorizon)
-          });
-        } else {
-          notes.push({
-            id: notes.length + 1,
-            type: 'catch',
-            section: 'rotate',
-            railColor: 'purple',
-            time: pk.time,
-            side: catchSide,
-            angle: sectorAngle(steerHorizon, catchSide),
-            catchChainId,
-            ...beatMeta(pk.time, 'purple-steer-rail', steerHorizon)
-          });
-        }
+        // activeSecType === 'rotate': Pure isolated Geser Kanan / Kiri ONLY (zero catch rails or taps)
+        if (pk.time - lastTurnCueTime < minRotateGap) continue;
+        lastTurnCueTime = pk.time;
+        turnCueInSec++;
+        const turnDir = turnCueInSec % 2 === 1 ? steerDir : -steerDir;
+        const cueType = (difficulty === 'hard' && turnCueInSec % 2 === 0) ? 'directional' : 'rotate';
+        notes.push({
+          id: notes.length + 1,
+          type: cueType,
+          section: 'rotate',
+          railColor: 'purple',
+          time: pk.time,
+          side: turnDir > 0 ? 'right' : 'left',
+          angle: sectorAngle(steerHorizon, turnDir > 0 ? 'right' : 'left'),
+          direction: turnDir,
+          dir: turnDir,
+          requiredRotationRad: reqRot,
+          minAngularVel: reqVel,
+          ...beatMeta(pk.time, 'isolated-turn-bar', steerHorizon)
+        });
         lastNoteTime = pk.time;
       }
 
@@ -967,7 +960,7 @@
 
       return {
         mode: 'rotaeno',
-        version: 9,
+        version: 10,
         difficulty,
         bpm: features.bpm,
         beatOffset: features.beatOffset,

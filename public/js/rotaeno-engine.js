@@ -547,7 +547,7 @@
         const sA = sec.center - activeSectorSpan;
         const eA = sec.center + activeSectorSpan;
 
-        if (!isAimSection) {
+        if (activeSection === 'tap') {
           // Pure TAP section: highlight L/R tap button zones brightly
           ctx.fillStyle = sec.flash > 0 ? 'rgba(56, 189, 248, 0.16)' : 'rgba(56, 189, 248, 0.07)';
           ctx.beginPath();
@@ -562,8 +562,8 @@
           ctx.beginPath();
           ctx.arc(this.cx, this.cy, outerR, sA, eA);
           ctx.stroke();
-        } else {
-          // Aim-Only Section (Garis Merah / Ungu): dim tap arcs, highlight Catch Target zone cleanly
+        } else if (activeSection === 'catch') {
+          // Auto-Rail Garis Merah section: dim tap arcs, highlight Red Catch Target zone cleanly
           ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
           ctx.lineWidth = 2;
           ctx.lineCap = 'round';
@@ -571,23 +571,33 @@
           ctx.arc(this.cx, this.cy, outerR, sA, eA);
           ctx.stroke();
 
-          ctx.fillStyle = activeSection === 'rotate' ? 'rgba(168, 85, 247, 0.14)' : 'rgba(255, 71, 87, 0.14)';
+          ctx.fillStyle = 'rgba(255, 71, 87, 0.14)';
           ctx.beginPath();
           ctx.moveTo(this.cx, this.cy);
           ctx.arc(this.cx, this.cy, outerR, sec.center - chart.catchHalfArcRad, sec.center + chart.catchHalfArcRad);
           ctx.closePath();
           ctx.fill();
+        } else {
+          // Pure Isolated Geser Kanan/Kiri section: keep center fan zones totally clear
+          ctx.strokeStyle = 'rgba(168, 85, 247, 0.20)';
+          ctx.lineWidth = 2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.arc(this.cx, this.cy, outerR, sA, eA);
+          ctx.stroke();
         }
 
-        // Catch Lane radial target walls
-        ctx.strokeStyle = railThemeColor || 'rgba(255, 255, 255, 0.32)';
-        ctx.lineWidth = isAimSection ? 2.8 : 1.6;
-        for (const bound of [-chart.catchHalfArcRad, chart.catchHalfArcRad]) {
-          const a = sec.center + bound;
-          ctx.beginPath();
-          ctx.moveTo(this.cx + Math.cos(a) * (outerR * 0.14), this.cy + Math.sin(a) * (outerR * 0.14));
-          ctx.lineTo(this.cx + Math.cos(a) * outerR, this.cy + Math.sin(a) * outerR);
-          ctx.stroke();
+        // Catch Lane radial target walls (visible primarily during catch / tap reference)
+        if (activeSection !== 'rotate') {
+          ctx.strokeStyle = railThemeColor || 'rgba(255, 255, 255, 0.32)';
+          ctx.lineWidth = isAimSection ? 2.8 : 1.6;
+          for (const bound of [-chart.catchHalfArcRad, chart.catchHalfArcRad]) {
+            const a = sec.center + bound;
+            ctx.beginPath();
+            ctx.moveTo(this.cx + Math.cos(a) * (outerR * 0.14), this.cy + Math.sin(a) * (outerR * 0.14));
+            ctx.lineTo(this.cx + Math.cos(a) * outerR, this.cy + Math.sin(a) * outerR);
+            ctx.stroke();
+          }
         }
       }
 
@@ -783,9 +793,7 @@
           ctx.font = '800 12px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'center';
           ctx.fillStyle = arrowCol;
-          const label = isDirectional
-            ? (dir > 0 ? 'ARAHIN KANAN >>' : '<< ARAHIN KIRI')
-            : (dir > 0 ? 'ARAHIN KANAN >>' : '<< ARAHIN KIRI');
+          const label = dir > 0 ? 'GESER KANAN >>' : '<< GESER KIRI';
           ctx.fillText(label, this.cx, this.cy - this.ringR + 22);
           ctx.restore();
           continue;
@@ -950,11 +958,11 @@
       ctx.fillStyle = feverActive ? '#ffd166' : '#05d594';
       ctx.fillRect(0, h - 4, w * pct, 4);
 
-      // Active Section Pill (Pure Tap vs Aim-Only Red / Purple Rails)
+      // Active Section Pill (Garis Otomatis vs Isolated Turn Section vs Light Tap)
       const secMeta = activeSection === 'catch'
-        ? { text: 'GARIS MERAH • ARAHIN HP AJA', col: '#ff4757', bg: 'rgba(69, 10, 20, 0.78)' }
+        ? { text: 'GARIS OTOMATIS • ARAHIN HP AJA', col: '#ff4757', bg: 'rgba(69, 10, 20, 0.78)' }
         : (activeSection === 'rotate'
-          ? { text: 'GARIS UNGU • ARAHIN HP AJA', col: '#c084fc', bg: 'rgba(46, 16, 75, 0.78)' }
+          ? { text: 'GESER KANAN / KIRI • PUTAR HP', col: '#c084fc', bg: 'rgba(46, 16, 75, 0.78)' }
           : { text: 'TAP SECTION • TAP KIRI / KANAN', col: '#38bdf8', bg: 'rgba(10, 25, 47, 0.78)' });
 
       ctx.fillStyle = secMeta.bg;
@@ -998,7 +1006,9 @@
       ctx.textAlign = 'center';
       const bottomHint = activeSection === 'tap'
         ? 'SECTION TAP: CUKUP TAP SISI KIRI / KANAN (TANPA MIRINGIN)'
-        : 'SECTION GARIS MERAH / UNGU: CUKUP ARAHIN HP KE PANAH ◀ ▶ (TANPA TAP)';
+        : (activeSection === 'rotate'
+          ? 'SECTION GESER: PUTAR HP KE KANAN / KIRI SESUAI PANAH UNGU'
+          : 'GARIS OTOMATIS: CUKUP ARAHIN HP IKUTI GARIS MERAH KE PANAH ◀ ▶');
       ctx.fillText(bottomHint, w * 0.5, h - 14);
 
       if (songTime < 0) {

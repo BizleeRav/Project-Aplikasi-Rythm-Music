@@ -606,11 +606,11 @@ test('18. BeatAnalyzer integration (Rotaeno v8 + Orbital/MuseDash/Dreams zero-re
   const features = analyzer.analyzeAudioBuffer(fakeBuffer);
   assert.ok(features.bpm >= 60 && features.bpm <= 200, `BPM detected cleanly: ${features.bpm}`);
 
-  // Verify Rotaeno v9 structured output on Easy, Medium, Hard
+  // Verify Rotaeno v10 structured output on Easy, Medium, Hard
   for (const diff of ['easy', 'medium', 'hard']) {
     const rChart = analyzer.generateRotaenoChart(features, diff);
     assert.strictEqual(rChart.mode, 'rotaeno');
-    assert.strictEqual(rChart.version, 9);
+    assert.strictEqual(rChart.version, 10);
     assert.ok(rChart.notes.length > 8, `Rotaeno ${diff} must produce sufficient notes`);
     for (const n of rChart.notes) {
       assert.ok(Number.isFinite(n.beatIndex), 'every note has beatIndex');
@@ -699,11 +699,14 @@ test('19. Strict Rotaeno section separation (pure Tap locked horizon vs Red/Purp
     }
 
     let tapAnchorHorizon = null;
+    let tapCount = 0;
+    let catchCount = 0;
     for (let i = 0; i < chart.notes.length; i++) {
       const n = chart.notes[i];
       assert.ok(['tap', 'catch', 'rotate'].includes(n.section));
 
       if (n.section === 'tap') {
+        tapCount++;
         assert.strictEqual(n.type, 'tap', 'tap section must NOT contain catch/rotate/hold/flick');
         assert.strictEqual(n.railColor || null, null);
         const h = n.eventMeta && Number.isFinite(n.eventMeta.horizonRad) ? n.eventMeta.horizonRad : null;
@@ -713,11 +716,12 @@ test('19. Strict Rotaeno section separation (pure Tap locked horizon vs Red/Purp
         tapAnchorHorizon = h;
       } else if (n.section === 'catch') {
         tapAnchorHorizon = null;
-        assert.strictEqual(n.type, 'catch', 'Garis Merah catch section must contain ONLY catch notes');
+        catchCount++;
+        assert.strictEqual(n.type, 'catch', 'Garis Otomatis section must contain ONLY catch notes');
         assert.strictEqual(n.railColor, 'red');
       } else if (n.section === 'rotate') {
         tapAnchorHorizon = null;
-        assert.ok(['catch', 'rotate', 'directional'].includes(n.type), 'Garis Ungu section must contain ONLY steering notes');
+        assert.ok(['rotate', 'directional'].includes(n.type), 'Isolated Geser section must contain ONLY rotate/directional turn cues');
         assert.strictEqual(n.railColor, 'purple');
       }
 
@@ -726,6 +730,7 @@ test('19. Strict Rotaeno section separation (pure Tap locked horizon vs Red/Purp
         assert.ok(gap >= 0.35, `section boundary gap must be >= 0.35s, got ${gap}`);
       }
     }
+    assert.ok(tapCount < catchCount, `${diff}: auto-rail catch notes (${catchCount}) must strictly outnumber tap notes (${tapCount})`);
   }
 });
 

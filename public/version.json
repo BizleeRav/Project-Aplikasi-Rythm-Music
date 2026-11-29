@@ -1,14 +1,14 @@
 {
-  "version": "1.8.1",
+  "version": "1.8.2",
   "desktop": {
-    "version": "1.8.1",
+    "version": "1.8.2",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "AuraBeat v1.8.1: Pemisahan section Rotaeno murni (Tap section terpisah vs Garis Merah & Ungu khusus arahin HP, isolasi touch-gyro)."
+    "notes": "AuraBeat v1.8.2: Rotaeno lebih banyak Garis Otomatis, kurangi Tap, dan pisahkan total section Geser Kanan/Kiri dari garis otomatis."
   },
   "android": {
-    "versionCode": 14,
-    "versionName": "1.8.1",
+    "versionCode": 15,
+    "versionName": "1.8.2",
     "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
-    "notes": "AuraBeat v1.8.1: Pemisahan section Rotaeno murni (Tap section terpisah vs Garis Merah & Ungu khusus arahin HP, isolasi touch-gyro)."
+    "notes": "AuraBeat v1.8.2: Rotaeno lebih banyak Garis Otomatis, kurangi Tap, dan pisahkan total section Geser Kanan/Kiri dari garis otomatis."
   }
 }
