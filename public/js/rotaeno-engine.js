@@ -1,111 +1,211 @@
 /**
- * AuraBeat Rotaeno Engine v3 (Authentic 1:1 Left/Right Active Fan Zones & OEM-Invariant Gravity Lock)
- * - Left (9 o'clock, PI) & Right (3 o'clock, 0) Active Fan Zones + white Catch Lines + inward arrows ▶ / ◀
- * - Single unified 360 rotating space tunnel: every note transforms via scrAng = n.angle - this.stageAngle
- * - OEM- & orientation-invariant 2D gravity cross/dot roll fused with rotationRate.gamma at natural 1.0x gain
- * - Pinhole 3D perspective depth, Ruby-Red Catch Trails (0ms auto-catch), Dual-Thumb Chords, Slide holds, Flicks & Rotate slams
+ * AuraBeat Rotaeno Engine v4 — Full Modular Blueprint Architecture
+ * Composes:
+ *  - SensorManager: Native Android Hardware IMU (TYPE_GAME_ROTATION_VECTOR + TYPE_GYROSCOPE)
+ *    with Web devicemotion / deviceorientation & Touch-Drag / Keyboard fallbacks
+ *  - RotaenoCore subsystems: CircularCoordinateSystem, CalibrationManager, MotionProcessor,
+ *    RotationController, AudioTimingEngine, ChartEngine, JudgmentEngine, NoteManager,
+ *    NoteInteractionHandler, GameplayDiagnostics
+ *  - GameplayRenderer: Unified 360 rotating stage synchronized strictly to logical state,
+ *    live rotational progress arcs, 4-tier judgment popups & optional Developer Diagnostics HUD
  */
 (function (global) {
   'use strict';
 
-  function wrapPi(a) {
-    let x = a;
-    while (x > Math.PI) x -= Math.PI * 2;
-    while (x < -Math.PI) x += Math.PI * 2;
-    return x;
+  const Core = global.RotaenoCore;
+  if (!Core) {
+    throw new Error('RotaenoCore must be loaded before rotaeno-engine.js');
   }
 
-  function angleDiff(a, b) {
-    return Math.abs(wrapPi(a - b));
+  const {
+    CircularCoordinateSystem,
+    CalibrationManager,
+    MotionProcessor,
+    RotationController,
+    AudioTimingEngine,
+    ChartEngine,
+    JudgmentEngine,
+    NoteManager,
+    NoteInteractionHandler,
+    GameplayDiagnostics,
+    JUDGMENT_TIERS,
+    clamp
+  } = Core;
+
+  const TIER_COLORS = {
+    [JUDGMENT_TIERS.PERFECT]: '#ffd166',
+    [JUDGMENT_TIERS.GREAT]: '#38bdf8',
+    [JUDGMENT_TIERS.GOOD]: '#05d594',
+    [JUDGMENT_TIERS.MISS]: '#f43f5e'
+  };
+
+  /**
+   * Hardware & Browser Sensor Lifecycle Manager (Phase 3 & 9).
+   * Feeds clean IMU samples into MotionProcessor and gracefully degrades if unavailable.
+   */
+  class SensorManager {
+    constructor(motionProcessor) {
+      this.processor = motionProcessor;
+      this.active = false;
+      this.usingNativeImu = false;
+      this.hasHardwareSensor = false;
+      this._lastNativeTs = 0;
+      this._lastWebMotionMs = 0;
+
+      this._onDeviceMotion = this._handleDeviceMotion.bind(this);
+      this._onDeviceOrientation = this._handleDeviceOrientation.bind(this);
+      this._prevOrientGamma = null;
+    }
+
+    start() {
+      if (this.active) return;
+      this.active = true;
+      this._lastNativeTs = 0;
+      this._lastWebMotionMs = 0;
+      this._prevOrientGamma = null;
+
+      if (global.AuraBeatAndroid && typeof global.AuraBeatAndroid.setMotionSensorsActive === 'function') {
+        this.usingNativeImu = true;
+        global.AuraBeatAndroid.setMotionSensorsActive(true);
+      } else {
+        this.usingNativeImu = false;
+      }
+
+      if (typeof window !== 'undefined') {
+        window.addEventListener('devicemotion', this._onDeviceMotion);
+        window.addEventListener('deviceorientation', this._onDeviceOrientation);
+      }
+    }
+
+    pause() {
+      this.active = false;
+      this._lastNativeTs = 0;
+      this._lastWebMotionMs = 0;
+      if (this.usingNativeImu && global.AuraBeatAndroid && typeof global.AuraBeatAndroid.setMotionSensorsActive === 'function') {
+        global.AuraBeatAndroid.setMotionSensorsActive(false);
+      }
+    }
+
+    resume() {
+      if (this.active) return;
+      this.active = true;
+      this._lastNativeTs = 0;
+      this._lastWebMotionMs = 0;
+      if (this.usingNativeImu && global.AuraBeatAndroid && typeof global.AuraBeatAndroid.setMotionSensorsActive === 'function') {
+        global.AuraBeatAndroid.setMotionSensorsActive(true);
+      }
+    }
+
+    stop() {
+      this.pause();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('devicemotion', this._onDeviceMotion);
+        window.removeEventListener('deviceorientation', this._onDeviceOrientation);
+      }
+    }
+
+    requestPermissionOnGesture() {
+      if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+        try { DeviceMotionEvent.requestPermission().catch(() => {}); } catch (_) {}
+      }
+    }
+
+    /** Poll Android hardware IMU bridge cleanly when running inside Android APK. */
+    poll(nowMs) {
+      if (!this.active) return;
+
+      if (this.usingNativeImu && global.AuraBeatAndroid && typeof global.AuraBeatAndroid.getMotionSnapshot === 'function') {
+        try {
+          const raw = global.AuraBeatAndroid.getMotionSnapshot();
+          if (raw) {
+            const snap = JSON.parse(raw);
+            if (snap && snap.ts > 0 && snap.ts !== this._lastNativeTs) {
+              const dtSec = this._lastNativeTs > 0 ? clamp((snap.ts - this._lastNativeTs) / 1000, 0.002, 0.05) : (1 / 60);
+              this._lastNativeTs = snap.ts;
+              this.hasHardwareSensor = true;
+              this.processor.processSample({
+                gx: snap.gx,
+                gy: snap.gy,
+                gz: snap.gz,
+                gyroZ: snap.gyroZ,
+                dtSec,
+                timestampMs: nowMs,
+                source: snap.mode || 'android-imu'
+              });
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (this.processor.isSensorStale(nowMs)) {
+        this.processor.handleDropout();
+      }
+    }
+
+    _handleDeviceMotion(e) {
+      if (!this.active || this.usingNativeImu) return;
+      const acc = e.accelerationIncludingGravity;
+      const rr = e.rotationRate;
+      if (!acc && !rr) return;
+
+      const nowMs = performance.now();
+      const dtSec = this._lastWebMotionMs ? clamp((nowMs - this._lastWebMotionMs) / 1000, 0.002, 0.05) : (1 / 60);
+      this._lastWebMotionMs = nowMs;
+
+      const ax = acc && Number.isFinite(acc.x) ? acc.x : NaN;
+      const ay = acc && Number.isFinite(acc.y) ? acc.y : NaN;
+      const az = acc && Number.isFinite(acc.z) ? acc.z : 0;
+      const hasRate = rr && Number.isFinite(rr.gamma);
+      const gyroZ = hasRate ? (-rr.gamma * CircularCoordinateSystem.DEG2RAD) : NaN;
+
+      if (Number.isFinite(ax) || Number.isFinite(gyroZ)) {
+        this.hasHardwareSensor = true;
+        this.processor.processSample({
+          gx: ax,
+          gy: ay,
+          gz: az,
+          gyroZ,
+          dtSec,
+          timestampMs: nowMs,
+          source: 'devicemotion'
+        });
+      }
+    }
+
+    _handleDeviceOrientation(e) {
+      if (!this.active || this.usingNativeImu || this._lastWebMotionMs > 0) return;
+      if (!Number.isFinite(e.gamma)) return;
+      const nowMs = performance.now();
+      const gRad = e.gamma * CircularCoordinateSystem.DEG2RAD;
+      const dtSec = this.processor.lastSampleMs > 0 ? clamp((nowMs - this.processor.lastSampleMs) / 1000, 0.004, 0.06) : (1 / 60);
+      const gyroEst = this._prevOrientGamma !== null
+        ? CircularCoordinateSystem.shortestAngleDiff(this._prevOrientGamma, gRad) / dtSec
+        : 0;
+      this._prevOrientGamma = gRad;
+      this.hasHardwareSensor = true;
+      this.processor.processSample({
+        gx: Math.sin(gRad) * 9.81,
+        gy: Math.cos(gRad) * 9.81,
+        gz: 0,
+        gyroZ: gyroEst,
+        dtSec,
+        timestampMs: nowMs,
+        source: 'deviceorientation'
+      });
+    }
   }
 
-  function lerpAngle(a, b, t) {
-    return a + wrapPi(b - a) * t;
-  }
-
-  function clamp(v, min, max) {
-    return Math.max(min, Math.min(max, v));
-  }
-
-  class RotaenoEngine {
-    constructor(opts) {
-      this.canvas = opts.canvas;
-      this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true }) || this.canvas.getContext('2d');
-      this.sound = opts.soundEngine;
-      this.chart = opts.chart;
-      this.noteSpeed = opts.noteSpeed || 1.0;
-      this.gyroSensitivity = Number(opts.gyroSensitivity) || 1.0;
-      this.noFail = Boolean(opts.noFail);
-      this.onHudUpdate = opts.onHudUpdate || (() => {});
-      this.onFinish = opts.onFinish || (() => {});
-      this.onPause = opts.onPause || (() => {});
-
-      this.notes = (this.chart.notes || []).map(n => ({
-        ...n,
-        hit: false,
-        judged: false,
-        holding: false,
-        releaseGrace: 0,
-        lastTickTime: -1
-      }));
-
-      this.bpm = this.chart.bpm || 120;
-      this.duration = this.chart.duration || 120;
-      this.approachSec = (this.chart.approachSec || 1.05) / Math.max(0.75, Math.min(1.5, this.noteSpeed));
-      this.catchHalfArc = (((this.chart.catchZoneDeg || 46) * Math.PI) / 180) * 0.5;
-      this.perfectPlusSec = (this.chart.perfectPlusMs || 40) / 1000;
-      this.perfectSec = (this.chart.perfectMs || 80) / 1000;
-      this.goodSec = (this.chart.goodMs || 120) / 1000;
-      this.missSec = Math.max(0.155, this.goodSec + 0.035);
-
-      this.score = 0;
-      this.combo = 0;
-      this.maxCombo = 0;
-      this.perfect = 0;
-      this.good = 0;
-      this.miss = 0;
-
-      this.maxHp = 250;
-      this.hp = 250;
-      this.fever = 0;
-      this.feverActive = false;
-      this.feverTimeLeft = 0;
-      this.lastMilestone = 0;
-
-      // Single unified world rotation (0 = level horizontal: 0 rad on Right, PI rad on Left)
-      this.stageAngle = 0;
-      this.targetStageAngle = 0;
-      this.steerVel = 0;
-      this.gyroActive = false;
-      this.fusedRoll = 0;
-      this.baseGx = null;
-      this.baseGy = null;
-      this.calibSumX = 0;
-      this.calibSumY = 0;
-      this.calibCount = 0;
-      this.lastMotionMs = 0;
-      this.gyroOffsetAngle = 0;
-      this.touchSteerOffset = 0;
-
-      this.runnerMood = 'idle';
-      this.moodTimer = 0;
-      this.sideFlash = [0, 0];
-      this.activeSideHold = [0, 0];
-      this.ringZoomPulse = 0;
-      this.screenShake = 0;
-      this.activeTouches = new Map();
-      this.keysDown = new Set();
-
-      this.particles = [];
-      this.ringFlares = [];
-      this.popups = [];
-      this.milestones = [];
-      this.stars = this._initStars(56);
-
-      this._bgGrad = null;
-      this._bgFeverGrad = null;
-      this._lastFrameMs = 0;
-      this._lastHudEmitMs = 0;
+  /**
+   * Unified 360-degree Circular Highway & Visual Feedback Renderer (Phase 5, 10, 11).
+   * Strictly reads cameraAngleRad & note coordinates from RotationController & NoteManager.
+   */
+  class GameplayRenderer {
+    constructor(canvas, opts = {}) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true }) || canvas.getContext('2d');
+      this.dpr = Math.min(1.75, window.devicePixelRatio || 1);
+      this.width = 960;
+      this.height = 540;
       this.cx = 480;
       this.cy = 270;
       this.ringR = 200;
@@ -118,24 +218,20 @@
         img.src = opts.coverUrl;
       }
 
-      this.running = false;
-      this.paused = false;
-      this.finished = false;
-      this.rafId = null;
-      this.dpr = Math.min(1.75, window.devicePixelRatio || 1);
-      this.width = 960;
-      this.height = 540;
+      this._bgGrad = null;
+      this._bgFeverGrad = null;
+      this.stars = this._initStars(56);
+      this.particles = [];
+      this.ringFlares = [];
+      this.popups = [];
+      this.milestones = [];
 
-      this._onResize = this._resize.bind(this);
-      this._onDeviceMotion = this._handleMotion.bind(this);
-      this._onTouchStart = this._handleTouchStart.bind(this);
-      this._onTouchMove = this._handleTouchMove.bind(this);
-      this._onTouchEnd = this._handleTouchEnd.bind(this);
-      this._onMouseDown = this._handleMouseDown.bind(this);
-      this._onMouseUp = this._handleMouseUp.bind(this);
-      this._onKeyDown = this._handleKeyDown.bind(this);
-      this._onKeyUp = this._handleKeyUp.bind(this);
-      this._loop = this._tick.bind(this);
+      this.sideFlash = [0, 0];
+      this.ringZoomPulse = 0;
+      this.screenShake = 0;
+      this.runnerMood = 'idle';
+      this.moodTimer = 0;
+      this.lastMilestone = 0;
     }
 
     _initStars(count) {
@@ -151,64 +247,7 @@
       return arr;
     }
 
-    start() {
-      this._resize();
-      this._lastFrameMs = 0;
-
-      window.addEventListener('resize', this._onResize);
-      window.addEventListener('devicemotion', this._onDeviceMotion);
-      this.canvas.addEventListener('touchstart', this._onTouchStart, { passive: false });
-      this.canvas.addEventListener('touchmove', this._onTouchMove, { passive: false });
-      this.canvas.addEventListener('touchend', this._onTouchEnd, { passive: false });
-      this.canvas.addEventListener('touchcancel', this._onTouchEnd, { passive: false });
-      this.canvas.addEventListener('mousedown', this._onMouseDown);
-      window.addEventListener('mouseup', this._onMouseUp);
-      window.addEventListener('keydown', this._onKeyDown);
-      window.addEventListener('keyup', this._onKeyUp);
-
-      this.running = true;
-      this.paused = false;
-      this.finished = false;
-      this.sound.startSong(this.sound.currentBuffer, 2.0);
-      this.rafId = requestAnimationFrame(this._loop);
-    }
-
-    pause() {
-      if (!this.running || this.paused) return;
-      this.paused = true;
-      this._lastFrameMs = 0;
-      this.lastMotionMs = 0;
-      this.activeTouches.clear();
-      this.activeSideHold = [0, 0];
-      this.sound.pauseSong();
-    }
-
-    resume() {
-      if (!this.running || !this.paused) return;
-      this.paused = false;
-      this._lastFrameMs = 0;
-      this.lastMotionMs = 0;
-      this.sound.resumeSong();
-      this.rafId = requestAnimationFrame(this._loop);
-    }
-
-    destroy() {
-      this.running = false;
-      if (this.rafId) cancelAnimationFrame(this.rafId);
-      window.removeEventListener('resize', this._onResize);
-      window.removeEventListener('devicemotion', this._onDeviceMotion);
-      this.canvas.removeEventListener('touchstart', this._onTouchStart);
-      this.canvas.removeEventListener('touchmove', this._onTouchMove);
-      this.canvas.removeEventListener('touchend', this._onTouchEnd);
-      this.canvas.removeEventListener('touchcancel', this._onTouchEnd);
-      this.canvas.removeEventListener('mousedown', this._onMouseDown);
-      window.removeEventListener('mouseup', this._onMouseUp);
-      window.removeEventListener('keydown', this._onKeyDown);
-      window.removeEventListener('keyup', this._onKeyUp);
-      this.sound.stopSong();
-    }
-
-    _resize() {
+    resize() {
       const rect = this.canvas.getBoundingClientRect();
       this.dpr = Math.min(1.75, window.devicePixelRatio || 1);
       this.width = Math.max(320, rect.width || window.innerWidth);
@@ -232,72 +271,17 @@
       this._bgFeverGrad = gFev;
     }
 
-    recalibrateGyro() {
-      this.fusedRoll = 0;
-      this.baseGx = null;
-      this.baseGy = null;
-      this.calibSumX = 0;
-      this.calibSumY = 0;
-      this.calibCount = 0;
-      this.gyroOffsetAngle = 0;
-      this.touchSteerOffset = 0;
-      this.targetStageAngle = 0;
-      this.popups.push({ text: 'GYRO RESET!', sub: '', color: '#38bdf8', x: this.cx, y: this.cy - 48, alpha: 1.1 });
-    }
-
-    /**
-     * OEM- & Orientation-Invariant 2D Gravity Cross/Dot Roll + Gyro Complementary Fusion
-     * Computes exact signed angular displacement from player's initial resting gravity vector
-     * so 90/-90 landscape, pitch tilt, and OEM axis quirks never cause gimbal lock or jumps.
-     */
-    _handleMotion(e) {
-      try {
-        if (!this.running || this.paused) return;
-        const acc = e.accelerationIncludingGravity;
-        const rr = e.rotationRate;
-        if (!acc && !rr) return;
-
-        const nowMs = performance.now();
-        const dtS = this.lastMotionMs ? clamp((nowMs - this.lastMotionMs) / 1000, 0.002, 0.05) : 0.016;
-        this.lastMotionMs = nowMs;
-
-        const ax = acc && Number.isFinite(acc.x) ? acc.x : 0;
-        const ay = acc && Number.isFinite(acc.y) ? acc.y : 0;
-        const magXY = Math.hypot(ax, ay);
-
-        if (this.baseGx === null) {
-          if (magXY > 2.4) {
-            this.calibSumX += ax;
-            this.calibSumY += ay;
-            this.calibCount++;
-            if (this.calibCount >= 4) {
-              this.baseGx = this.calibSumX / this.calibCount;
-              this.baseGy = this.calibSumY / this.calibCount;
-              this.fusedRoll = 0;
-            }
-          }
-          return;
-        }
-
-        const hasRate = rr && Number.isFinite(rr.gamma);
-        if (hasRate) {
-          const gyroRateRad = -rr.gamma * (Math.PI / 180);
-          this.fusedRoll = wrapPi(this.fusedRoll + gyroRateRad * dtS);
-        }
-
-        if (magXY > 2.4) {
-          // Signed angle from baseline (baseGx, baseGy) to current (ax, ay)
-          const cross = this.baseGx * ay - this.baseGy * ax;
-          const dot = this.baseGx * ax + this.baseGy * ay;
-          const gravDelta = Math.atan2(cross, dot);
-          const gain = hasRate ? 0.14 : 0.28;
-          this.fusedRoll = wrapPi(this.fusedRoll + wrapPi(gravDelta - this.fusedRoll) * gain);
-        }
-
-        this.gyroActive = true;
-        this.gyroOffsetAngle = clamp(this.fusedRoll, -1.35, 1.35) * 1.05 * this.gyroSensitivity;
-        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, -1.65, 1.65);
-      } catch (err) {}
+    resetVisuals() {
+      this.particles = [];
+      this.ringFlares = [];
+      this.popups = [];
+      this.milestones = [];
+      this.sideFlash = [0, 0];
+      this.ringZoomPulse = 0;
+      this.screenShake = 0;
+      this.runnerMood = 'idle';
+      this.moodTimer = 0;
+      this.lastMilestone = 0;
     }
 
     _projectRadius(u) {
@@ -308,299 +292,7 @@
       return this.ringR * (0.08 + 0.92 * norm);
     }
 
-    _noteSideOnScreen(note) {
-      const scrAng = wrapPi(note.angle - this.stageAngle);
-      return Math.cos(scrAng) <= 0 ? 0 : 1; // 0 = Left hemisphere, 1 = Right hemisphere
-    }
-
-    _findThumbCandidate(sideIdx) {
-      const songTime = this.sound.getSongTime();
-      const maxSearch = this.goodSec + 0.025;
-      let best = null;
-      let bestAbs = maxSearch;
-      for (const n of this.notes) {
-        if (n.judged || n.holding || n.type === 'catch' || n.type === 'rotate') continue;
-        const scrAng = wrapPi(n.angle - this.stageAngle);
-        const onLeft = Math.cos(scrAng) <= 0.18;
-        const onRight = Math.cos(scrAng) >= -0.18;
-        if ((sideIdx === 0 && !onLeft) || (sideIdx === 1 && !onRight)) continue;
-
-        const delta = n.time - songTime;
-        if (delta < -this.missSec) continue;
-        if (delta > maxSearch) break;
-        const absD = Math.abs(delta);
-        if (absD < bestAbs) {
-          bestAbs = absD;
-          best = n;
-        }
-      }
-      return best;
-    }
-
-    _handleTouchStart(e) {
-      e.preventDefault();
-      if (!this.running || this.paused || this.finished) return;
-      const rect = this.canvas.getBoundingClientRect();
-      for (const t of e.changedTouches) {
-        const lx = t.clientX - rect.left;
-        const ly = t.clientY - rect.top;
-        if (lx > this.width - 134 && ly > 44 && ly < 84) {
-          this.recalibrateGyro();
-          continue;
-        }
-        const sideIdx = lx < this.width * 0.5 ? 0 : 1;
-        this.sideFlash[sideIdx] = 1;
-        this.activeSideHold[sideIdx]++;
-
-        const cand = this._findThumbCandidate(sideIdx);
-        const st = {
-          sideIdx,
-          startX: t.clientX,
-          startY: t.clientY,
-          lastX: t.clientX,
-          armedFlick: (cand && cand.type === 'flick') ? cand : null
-        };
-        this.activeTouches.set(t.identifier, st);
-
-        if (cand && cand.type !== 'flick') {
-          this._scoreThumbNote(cand, false);
-        }
-      }
-    }
-
-    _handleTouchMove(e) {
-      e.preventDefault();
-      if (!this.running || this.paused || this.finished) return;
-      for (const t of e.changedTouches) {
-        const st = this.activeTouches.get(t.identifier);
-        if (!st) continue;
-        const dx = t.clientX - st.lastX;
-        st.lastX = t.clientX;
-
-        if (Math.abs(t.clientX - st.startX) > 10) {
-          this.touchSteerOffset = clamp(
-            this.touchSteerOffset + (dx / Math.max(200, this.width * 0.42)) * Math.PI * 1.15,
-            -1.45,
-            1.45
-          );
-          this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, -1.65, 1.65);
-        }
-
-        if (st.armedFlick && !st.armedFlick.judged && Math.hypot(t.clientX - st.startX, t.clientY - st.startY) >= 10) {
-          this._scoreThumbNote(st.armedFlick, true);
-          st.armedFlick = null;
-        }
-
-        if (Math.abs(dx) > 9) {
-          this._tryRotateByGesture(dx > 0 ? 1 : -1);
-        }
-      }
-    }
-
-    _handleTouchEnd(e) {
-      e.preventDefault();
-      for (const t of e.changedTouches) {
-        const st = this.activeTouches.get(t.identifier);
-        if (st) {
-          if (st.armedFlick && !st.armedFlick.judged) {
-            this._scoreThumbNote(st.armedFlick, false);
-          }
-          this.activeSideHold[st.sideIdx] = Math.max(0, this.activeSideHold[st.sideIdx] - 1);
-          this.activeTouches.delete(t.identifier);
-        }
-      }
-    }
-
-    _handleMouseDown(e) {
-      if (!this.running || this.paused || this.finished) return;
-      const rect = this.canvas.getBoundingClientRect();
-      const lx = e.clientX - rect.left;
-      const ly = e.clientY - rect.top;
-      if (lx > this.width - 134 && ly > 44 && ly < 84) {
-        this.recalibrateGyro();
-        return;
-      }
-      const sideIdx = lx < this.width * 0.5 ? 0 : 1;
-      this._mouseSide = sideIdx;
-      this.sideFlash[sideIdx] = 1;
-      this.activeSideHold[sideIdx]++;
-      const cand = this._findThumbCandidate(sideIdx);
-      if (cand) this._scoreThumbNote(cand, cand.type === 'flick');
-    }
-
-    _handleMouseUp() {
-      if (this._mouseSide !== undefined && this._mouseSide !== null) {
-        this.activeSideHold[this._mouseSide] = Math.max(0, this.activeSideHold[this._mouseSide] - 1);
-        this._mouseSide = null;
-      }
-    }
-
-    _handleKeyDown(e) {
-      if (e.repeat) return;
-      if (e.code === 'Escape') {
-        e.preventDefault();
-        this.onPause();
-        return;
-      }
-      if (!this.running || this.paused || this.finished) return;
-      this.keysDown.add(e.code);
-      if (e.code === 'KeyF' || e.code === 'KeyD') {
-        this.sideFlash[0] = 1;
-        this.activeSideHold[0]++;
-        const cand = this._findThumbCandidate(0);
-        if (cand) this._scoreThumbNote(cand, cand.type === 'flick');
-      } else if (e.code === 'KeyJ' || e.code === 'KeyK') {
-        this.sideFlash[1] = 1;
-        this.activeSideHold[1]++;
-        const cand = this._findThumbCandidate(1);
-        if (cand) this._scoreThumbNote(cand, cand.type === 'flick');
-      }
-    }
-
-    _handleKeyUp(e) {
-      if (!this.keysDown.has(e.code)) return;
-      this.keysDown.delete(e.code);
-      if (e.code === 'KeyF' || e.code === 'KeyD') this.activeSideHold[0] = Math.max(0, this.activeSideHold[0] - 1);
-      else if (e.code === 'KeyJ' || e.code === 'KeyK') this.activeSideHold[1] = Math.max(0, this.activeSideHold[1] - 1);
-    }
-
-    _tryRotateByGesture(dir) {
-      const songTime = this.sound.getSongTime();
-      for (const n of this.notes) {
-        if (n.judged || n.type !== 'rotate') continue;
-        if (Math.abs(n.time - songTime) <= this.goodSec && n.dir === dir) {
-          n.judged = true;
-          n.hit = true;
-          this.ringZoomPulse = 0.035;
-          this.sound.playSfx('spinTick', 0.92);
-          this._registerHit('PERFECT+', 360, this.cx, this.cy - this.ringR * 0.55, '#ffd166', 'ROTATE!', 0);
-          return true;
-        }
-      }
-      return false;
-    }
-
-    _scoreThumbNote(note, didFlick) {
-      const songTime = this.sound.getSongTime();
-      const delta = note.time - songTime;
-      const absD = Math.abs(delta);
-      const timingTag = delta > 0 ? 'EARLY' : 'LATE';
-      const scrAng = wrapPi(note.angle - this.stageAngle);
-      const hx = this.cx + Math.cos(scrAng) * this.ringR;
-      const hy = this.cy + Math.sin(scrAng) * this.ringR;
-
-      if (global.AuraBeatAndroid && typeof global.AuraBeatAndroid.vibrate === 'function') {
-        global.AuraBeatAndroid.vibrate(11);
-      }
-
-      if (note.type === 'hold') {
-        note.holding = true;
-        note.hit = true;
-        note.releaseGrace = 0;
-        this.sound.playSfx('hitPerfect', 0.72);
-        if (absD <= this.perfectPlusSec) this._registerHit('PERFECT+', 320, hx, hy, '#ffd166', '', scrAng);
-        else if (absD <= this.perfectSec) this._registerHit('PERFECT', 300, hx, hy, '#05d594', '', scrAng);
-        else this._registerHit('GOOD', 160, hx, hy, '#38bdf8', timingTag, scrAng);
-        return;
-      }
-
-      note.judged = true;
-      note.hit = true;
-
-      if (note.type === 'flick') {
-        this.sound.playSfx('spinTick', 0.88);
-        if ((didFlick || Math.abs(this.steerVel) > 1.0) && absD <= this.perfectPlusSec) {
-          this._registerHit('PERFECT+', 350, hx, hy, '#ffd166', '', scrAng);
-        } else if (didFlick || Math.abs(this.steerVel) > 1.0 || absD <= this.perfectSec) {
-          this._registerHit('PERFECT', 320, hx, hy, '#05d594', '', scrAng);
-        } else {
-          this._registerHit('GOOD', 180, hx, hy, '#38bdf8', timingTag, scrAng);
-        }
-        return;
-      }
-
-      this.sound.playSfx(absD <= this.perfectSec ? 'dashAir' : 'hitGood', 0.8);
-      if (absD <= this.perfectPlusSec) this._registerHit('PERFECT+', 320, hx, hy, '#ffd166', '', scrAng);
-      else if (absD <= this.perfectSec) this._registerHit('PERFECT', 300, hx, hy, '#05d594', '', scrAng);
-      else if (absD <= this.goodSec) this._registerHit('GOOD', 160, hx, hy, '#38bdf8', timingTag, scrAng);
-      else this._registerMiss(hx, hy);
-    }
-
-    _registerHit(label, basePts, x, y, color, subTag = '', flareAngle = 0) {
-      this.combo++;
-      if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-      if (label === 'PERFECT' || label === 'PERFECT+') this.perfect++;
-      else this.good++;
-
-      this.runnerMood = 'happy';
-      this.moodTimer = 0.28;
-
-      if (this.ringFlares.length < 12) {
-        this.ringFlares.push({ angle: flareAngle, color, alpha: 1 });
-      }
-
-      const feverMult = this.feverActive ? 2 : 1;
-      const comboMult = 1 + Math.min(0.8, Math.floor(this.combo / 15) * 0.1);
-      this.score += Math.round(basePts * comboMult * feverMult);
-
-      if (!this.feverActive) {
-        this.fever = Math.min(100, this.fever + (label.startsWith('PERFECT') ? 4.2 : 2.3));
-        if (this.fever >= 100) {
-          this.feverActive = true;
-          this.feverTimeLeft = 7.5;
-          this.hp = Math.min(this.maxHp, this.hp + 15);
-          this.sound.playSfx('fever');
-          this.popups.push({ text: 'STAR WARP x2!', sub: '', color: '#ffd166', x: this.cx, y: this.cy - 24, alpha: 1.3 });
-        }
-      }
-
-      this._spawnParticles(x, y, color, label.startsWith('PERFECT') ? 10 : 6);
-      this.popups.push({ text: label, sub: subTag, color, x, y: y - 24, alpha: 1 });
-      if (this.combo > 0 && this.combo !== this.lastMilestone &&
-          (this.combo === 25 || this.combo === 50 || this.combo % 50 === 0)) {
-        this.lastMilestone = this.combo;
-        this.sound.playSfx('spinTick', 0.85);
-        this.milestones.push({
-          text: `${this.combo} COMBO!`,
-          color: this.combo >= 50 ? '#ffd166' : '#05d594',
-          y: this.cy - 54,
-          alpha: 1.4
-        });
-      }
-      this._emitHud();
-    }
-
-    _registerMiss(x, y, label = 'MISS') {
-      this.combo = 0;
-      this.lastMilestone = 0;
-      this.miss++;
-      this.hp = Math.max(0, this.hp - 18);
-      this.runnerMood = 'miss';
-      this.moodTimer = 0.36;
-      this.screenShake = 5;
-      this.popups.push({ text: label, sub: '', color: '#f43f5e', x, y: y - 22, alpha: 1 });
-      this._emitHud();
-
-      if (this.hp <= 0 && !this.noFail && !this.finished) {
-        this.finished = true;
-        this.running = false;
-        this.sound.stopSong();
-        this.onFinish({
-          mode: 'rotaeno',
-          score: this.score,
-          maxCombo: this.maxCombo,
-          accuracy: this._getAccuracy(),
-          perfect: this.perfect,
-          good: this.good,
-          miss: this.miss,
-          hp: 0,
-          cleared: false,
-          failed: true
-        });
-      }
-    }
-
-    _spawnParticles(x, y, color, count) {
+    spawnParticles(x, y, color, count) {
       if (this.particles.length >= 80) return;
       const allowance = Math.min(count, 80 - this.particles.length);
       for (let i = 0; i < allowance; i++) {
@@ -618,194 +310,104 @@
       }
     }
 
-    _getAccuracy() {
-      const total = this.perfect + this.good + this.miss;
-      if (total === 0) return 100;
-      return Math.round(((this.perfect + this.good * 0.5) / total) * 1000) / 10;
-    }
+    emitJudgmentEffect(ev, combo) {
+      if (!ev) return;
+      const ang = Number.isFinite(ev.screenAngle) ? ev.screenAngle : 0;
+      const hx = ev.noteType === 'rotate' || ev.noteType === 'directional'
+        ? this.cx
+        : this.cx + Math.cos(ang) * this.ringR;
+      const hy = ev.noteType === 'rotate' || ev.noteType === 'directional'
+        ? this.cy - this.ringR * 0.52
+        : this.cy + Math.sin(ang) * this.ringR;
 
-    _emitHud() {
-      this._lastHudEmitMs = performance.now();
-      this.onHudUpdate({
-        score: this.score,
-        combo: this.combo,
-        maxCombo: this.maxCombo,
-        accuracy: this._getAccuracy(),
-        hp: Math.round(this.hp),
-        maxHp: this.maxHp,
-        fever: Math.round(this.fever),
-        feverActive: this.feverActive,
-        perfect: this.perfect,
-        good: this.good,
-        miss: this.miss
+      if (ev.tier === 'TICK') {
+        this.spawnParticles(hx, hy, '#38bdf8', 3);
+        const sideIdx = Math.cos(ang) <= 0 ? 0 : 1;
+        this.sideFlash[sideIdx] = Math.max(this.sideFlash[sideIdx], 0.55);
+        return;
+      }
+
+      const color = TIER_COLORS[ev.tier] || '#38bdf8';
+      if (ev.tier === JUDGMENT_TIERS.MISS) {
+        this.runnerMood = 'miss';
+        this.moodTimer = 0.36;
+        this.screenShake = 5;
+        this.lastMilestone = 0;
+        this.popups.push({
+          text: 'MISS',
+          sub: ev.subTag || (ev.wrongDirection ? 'WRONG DIR' : ''),
+          color,
+          x: hx,
+          y: hy - 22,
+          alpha: 1
+        });
+        return;
+      }
+
+      this.runnerMood = 'happy';
+      this.moodTimer = 0.28;
+      if (ev.noteType === 'rotate' || ev.noteType === 'directional') {
+        this.ringZoomPulse = 0.036;
+      }
+      if (ev.noteType === 'catch') {
+        const sideIdx = Math.cos(ang) <= 0 ? 0 : 1;
+        this.sideFlash[sideIdx] = 1;
+      }
+      if (this.ringFlares.length < 12) {
+        this.ringFlares.push({ angle: ang, color, alpha: 1 });
+      }
+      this.spawnParticles(hx, hy, color, ev.tier === JUDGMENT_TIERS.PERFECT ? 10 : 6);
+      this.popups.push({
+        text: ev.tier,
+        sub: ev.subTag || '',
+        color,
+        x: hx,
+        y: hy - 24,
+        alpha: 1
       });
+
+      if (combo > 0 && combo !== this.lastMilestone && (combo === 25 || combo === 50 || combo % 50 === 0)) {
+        this.lastMilestone = combo;
+        this.milestones.push({
+          text: `${combo} COMBO!`,
+          color: combo >= 50 ? '#ffd166' : '#05d594',
+          y: this.cy - 54,
+          alpha: 1.4
+        });
+      }
     }
 
-    _tick(nowMs) {
-      if (!this.running || this.paused) return;
+    pushCenterBanner(text, color = '#38bdf8') {
+      this.popups.push({ text, sub: '', color, x: this.cx, y: this.cy - 36, alpha: 1.2 });
+    }
 
-      const dt = this._lastFrameMs ? Math.min(0.05, Math.max(0.001, (nowMs - this._lastFrameMs) / 1000)) : (1 / 60);
-      this._lastFrameMs = nowMs;
-
-      const songTime = this.sound.getSongTime();
-
-      if (this.keysDown.has('ArrowLeft') || this.keysDown.has('KeyA')) {
-        this.touchSteerOffset = clamp(this.touchSteerOffset - dt * 2.6, -1.45, 1.45);
-        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, -1.65, 1.65);
-      }
-      if (this.keysDown.has('ArrowRight') || this.keysDown.has('KeyD')) {
-        this.touchSteerOffset = clamp(this.touchSteerOffset + dt * 2.6, -1.45, 1.45);
-        this.targetStageAngle = clamp(this.touchSteerOffset + this.gyroOffsetAngle, -1.65, 1.65);
-      }
-
-      const prevStage = this.stageAngle;
-      const damp = 1 - Math.exp(-24 * dt);
-      this.stageAngle += (this.targetStageAngle - this.stageAngle) * damp;
-      this.steerVel = (this.stageAngle - prevStage) / dt;
-
+    render({
+      dt,
+      songTime,
+      chart,
+      rotationController,
+      noteManager,
+      judgmentEngine,
+      soundEngine,
+      diagnostics,
+      showDebug,
+      gyroActive
+    }) {
+      this.sideFlash[0] = Math.max(0, this.sideFlash[0] - dt * 5.2);
+      this.sideFlash[1] = Math.max(0, this.sideFlash[1] - dt * 5.2);
+      this.ringZoomPulse *= Math.exp(-12 * dt);
+      this.screenShake = Math.max(0, this.screenShake - dt * 26);
       if (this.moodTimer > 0) {
         this.moodTimer -= dt;
         if (this.moodTimer <= 0) this.runnerMood = 'idle';
       }
 
-      if (this.feverActive) {
-        this.feverTimeLeft -= dt;
-        this.fever = Math.max(0, (this.feverTimeLeft / 7.5) * 100);
-        if (this.feverTimeLeft <= 0) {
-          this.feverActive = false;
-          this.fever = 0;
-        }
-        if (nowMs - this._lastHudEmitMs > 120) this._emitHud();
-      }
-
-      for (const n of this.notes) {
-        if (n.judged) continue;
-
-        if (n.type === 'catch') {
-          const scrAng = wrapPi(n.angle - this.stageAngle);
-          const inLeftZone = angleDiff(scrAng, Math.PI) <= this.catchHalfArc;
-          const inRightZone = angleDiff(scrAng, 0) <= this.catchHalfArc;
-          if (songTime >= n.time - 0.004 && songTime <= n.time + this.goodSec && (inLeftZone || inRightZone)) {
-            n.judged = true;
-            n.hit = true;
-            const zoneAng = inLeftZone ? Math.PI : 0;
-            const cxPos = this.cx + Math.cos(zoneAng) * this.ringR;
-            const cyPos = this.cy + Math.sin(zoneAng) * this.ringR;
-            this.sideFlash[inLeftZone ? 0 : 1] = 1;
-            this.sound.playSfx('sliderTick', 0.8);
-            this._registerHit('PERFECT+', 300, cxPos, cyPos, '#ff4757', 'CATCH', zoneAng);
-            continue;
-          }
-          if (songTime > n.time + this.goodSec) {
-            n.judged = true;
-            const mx = this.cx + Math.cos(scrAng) * this.ringR;
-            const my = this.cy + Math.sin(scrAng) * this.ringR;
-            this._registerMiss(mx, my);
-          }
-          continue;
-        }
-
-        if (n.type === 'rotate') {
-          if (songTime >= n.time - 0.05 && songTime <= n.time + this.goodSec) {
-            if (this.steerVel * n.dir > 0.95) {
-              n.judged = true;
-              n.hit = true;
-              this.ringZoomPulse = 0.035;
-              this.sound.playSfx('spinTick', 0.92);
-              this._registerHit('PERFECT+', 360, this.cx, this.cy - this.ringR * 0.55, '#ffd166', 'ROTATE!', 0);
-              continue;
-            }
-          }
-          if (songTime > n.time + this.missSec) {
-            n.judged = true;
-            this._registerMiss(this.cx, this.cy - this.ringR * 0.55);
-          }
-          continue;
-        }
-
-        if (n.type === 'hold') {
-          if (songTime >= n.time && songTime <= n.endTime) {
-            if (n.holding) {
-              const prog = Math.max(0, Math.min(1, (songTime - n.time) / Math.max(0.05, n.endTime - n.time)));
-              const curAng = wrapPi(lerpAngle(n.angle, n.endAngle, prog) - this.stageAngle);
-              const sideIdx = Math.cos(curAng) <= 0 ? 0 : 1;
-              const hx = this.cx + Math.cos(curAng) * this.ringR;
-              const hy = this.cy + Math.sin(curAng) * this.ringR;
-
-              if (this.activeSideHold[0] <= 0 && this.activeSideHold[1] <= 0) {
-                n.releaseGrace += dt;
-                if (n.releaseGrace > 0.12) {
-                  n.holding = false;
-                  n.judged = true;
-                  this._registerMiss(hx, hy, 'LEPAS');
-                }
-              } else {
-                n.releaseGrace = 0;
-                this.sideFlash[sideIdx] = Math.max(this.sideFlash[sideIdx], 0.55);
-                if (songTime - n.lastTickTime >= 0.12) {
-                  n.lastTickTime = songTime;
-                  this.combo++;
-                  if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-                  this.score += this.feverActive ? 170 : 85;
-                  this.sound.playSfx('sliderTick', 0.65);
-                  this._spawnParticles(hx, hy, '#38bdf8', 3);
-                  this._emitHud();
-                }
-              }
-            } else if (songTime - n.time > this.missSec) {
-              n.judged = true;
-              const scrAng = wrapPi(n.angle - this.stageAngle);
-              this._registerMiss(this.cx + Math.cos(scrAng) * this.ringR, this.cy + Math.sin(scrAng) * this.ringR);
-            }
-          } else if (songTime > n.endTime) {
-            n.judged = true;
-            const scrEnd = wrapPi(n.endAngle - this.stageAngle);
-            const ex = this.cx + Math.cos(scrEnd) * this.ringR;
-            const ey = this.cy + Math.sin(scrEnd) * this.ringR;
-            if (n.holding || n.hit) {
-              n.holding = false;
-              this.sound.playSfx('hitPerfect', 0.75);
-              this._registerHit('PERFECT+', 240, ex, ey, '#ffd166', '', scrEnd);
-            } else {
-              this._registerMiss(ex, ey);
-            }
-          }
-          continue;
-        }
-
-        if (songTime > n.time + this.missSec) {
-          n.judged = true;
-          const scrAng = wrapPi(n.angle - this.stageAngle);
-          this._registerMiss(this.cx + Math.cos(scrAng) * this.ringR, this.cy + Math.sin(scrAng) * this.ringR);
-        }
-      }
-
-      if (!this.finished && songTime > this.duration + 1.0) {
-        this.finished = true;
-        this.running = false;
-        this.sound.stopSong();
-        this.onFinish({
-          mode: 'rotaeno',
-          score: this.score,
-          maxCombo: this.maxCombo,
-          accuracy: this._getAccuracy(),
-          perfect: this.perfect,
-          good: this.good,
-          miss: this.miss,
-          hp: Math.round(this.hp),
-          cleared: true,
-          failed: false
-        });
-        return;
-      }
-
-      this.sideFlash[0] = Math.max(0, this.sideFlash[0] - dt * 5.2);
-      this.sideFlash[1] = Math.max(0, this.sideFlash[1] - dt * 5.2);
-      this.ringZoomPulse *= Math.exp(-12 * dt);
-      this.screenShake = Math.max(0, this.screenShake - dt * 26);
-
       const ctx = this.ctx;
-      const spec = this.sound.getEnergySpectrum();
+      const spec = soundEngine && typeof soundEngine.getEnergySpectrum === 'function'
+        ? soundEngine.getEnergySpectrum()
+        : { bass: 0, mid: 0, high: 0 };
+      const cam = rotationController.cameraAngleRad;
+
       ctx.save();
       ctx.scale(this.dpr, this.dpr);
       if (this.screenShake > 0.2) {
@@ -817,18 +419,22 @@
         ctx.translate(-this.cx, -this.cy);
       }
 
-      this._renderBackdrop(ctx, this.width, this.height, songTime, dt, spec);
-      this._renderStarRing(ctx, songTime, spec);
-      this._renderNotes(ctx, songTime);
-      this._renderCenterMascot(ctx, songTime, spec);
+      this._renderBackdrop(ctx, songTime, dt, spec, cam, judgmentEngine.feverActive);
+      this._renderStarRing(ctx, songTime, chart, spec, cam, judgmentEngine.feverActive);
+      this._renderNotes(ctx, songTime, chart, noteManager, cam);
+      this._renderCenterMascot(ctx, songTime, chart.bpm, spec, rotationController.angularVelocity, judgmentEngine.feverActive);
       this._renderEffects(ctx, dt);
-      this._renderHudHints(ctx, this.width, this.height, songTime);
+      this._renderHudHints(ctx, songTime, chart.duration, judgmentEngine.feverActive, gyroActive, showDebug);
+      if (showDebug && diagnostics) {
+        this._renderDiagnostics(ctx, diagnostics);
+      }
 
       ctx.restore();
-      this.rafId = requestAnimationFrame(this._loop);
     }
 
-    _renderBackdrop(ctx, w, h, songTime, dt, spec) {
+    _renderBackdrop(ctx, songTime, dt, spec, cam, feverActive) {
+      const w = this.width;
+      const h = this.height;
       ctx.fillStyle = '#06090e';
       ctx.fillRect(0, 0, w, h);
 
@@ -842,16 +448,15 @@
         ctx.restore();
       }
 
-      ctx.fillStyle = this.feverActive ? this._bgFeverGrad : this._bgGrad;
+      ctx.fillStyle = feverActive ? this._bgFeverGrad : this._bgGrad;
       ctx.fillRect(0, 0, w, h);
 
-      // 3D Starfield rotates directly with single unified world stageAngle
       const maxDist = Math.max(w, h) * 0.65;
-      const warpMult = (this.feverActive ? 2.4 : 1.0) + spec.bass * 0.9;
+      const warpMult = (feverActive ? 2.4 : 1.0) + spec.bass * 0.9;
       for (const s of this.stars) {
         s.dist += s.spd * dt * warpMult;
         if (s.dist > 1) s.dist = 0.06;
-        const ang = s.angle - this.stageAngle;
+        const ang = CircularCoordinateSystem.worldToViewport(s.angle, cam);
         const r = Math.pow(s.dist, 1.7) * maxDist;
         const sx = this.cx + Math.cos(ang) * r;
         const sy = this.cy + Math.sin(ang) * r;
@@ -882,8 +487,8 @@
       }
     }
 
-    _renderStarRing(ctx, songTime, spec) {
-      const beatFrac = Math.max(0, ((songTime * this.bpm) / 60) % 1);
+    _renderStarRing(ctx, songTime, chart, spec, cam, feverActive) {
+      const beatFrac = Math.max(0, ((songTime * chart.bpm) / 60) % 1);
       const beatPulse = Math.pow(1 - beatFrac, 2.5);
       const outerR = this.ringR + beatPulse * 3.5;
 
@@ -898,19 +503,19 @@
         ctx.stroke();
       }
 
-      // Rotating horizon spokes (rotated with world)
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.11)';
+      // Rotating horizon spokes strictly matching cameraAngleRad
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.12)';
       ctx.lineWidth = 1.2;
       for (let i = 0; i < 12; i++) {
-        const a = (i * Math.PI) / 6 - this.stageAngle;
+        const a = CircularCoordinateSystem.worldToViewport((i * Math.PI) / 6, cam);
         ctx.beginPath();
         ctx.moveTo(this.cx + Math.cos(a) * (outerR * 0.09), this.cy + Math.sin(a) * (outerR * 0.09));
         ctx.lineTo(this.cx + Math.cos(a) * outerR, this.cy + Math.sin(a) * outerR);
         ctx.stroke();
       }
 
-      // Stationary Left (PI) & Right (0) Active Thumb Fan Sectors
-      const activeSectorSpan = 0.72; // +/-41 deg fan around 9 o'clock & 3 o'clock
+      // Left (PI) & Right (0) Active Judgment Fan Zones + white Catch Rail lines
+      const activeSectorSpan = 0.72;
       const sectors = [
         { center: Math.PI, flash: this.sideFlash[0] },
         { center: 0, flash: this.sideFlash[1] }
@@ -925,7 +530,6 @@
         ctx.closePath();
         ctx.fill();
 
-        // Active sector highlight along outer Judgment Ring
         ctx.strokeStyle = sec.flash > 0 ? '#38bdf8' : 'rgba(56, 189, 248, 0.55)';
         ctx.lineWidth = 6 + sec.flash * 4;
         ctx.lineCap = 'round';
@@ -933,10 +537,9 @@
         ctx.arc(this.cx, this.cy, outerR, sA, eA);
         ctx.stroke();
 
-        // Twin White Catch Lane radial lines framing the Catch Zone
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
         ctx.lineWidth = 2;
-        for (const bound of [-this.catchHalfArc, this.catchHalfArc]) {
+        for (const bound of [-chart.catchHalfArcRad, chart.catchHalfArcRad]) {
           const a = sec.center + bound;
           ctx.beginPath();
           ctx.moveTo(this.cx + Math.cos(a) * (outerR * 0.14), this.cy + Math.sin(a) * (outerR * 0.14));
@@ -946,43 +549,50 @@
       }
 
       // Outer 360 Judgment Ring
-      ctx.strokeStyle = this.feverActive ? 'rgba(255, 209, 102, 0.55)' : 'rgba(255, 255, 255, 0.25)';
+      ctx.strokeStyle = feverActive ? 'rgba(255, 209, 102, 0.55)' : 'rgba(255, 255, 255, 0.25)';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.arc(this.cx, this.cy, outerR, 0, Math.PI * 2);
       ctx.stroke();
 
-      // White inward Catch alignment arrows outside Left (▶) and Right (◀) rim
+      // Orientation horizon tick on outer rim reflecting physical/logical world 0 rad
+      const zeroMarker = CircularCoordinateSystem.worldToViewport(0, cam);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(this.cx + Math.cos(zeroMarker) * (outerR + 4), this.cy + Math.sin(zeroMarker) * (outerR + 4), 4, 0, Math.PI * 2);
+      ctx.fill();
+
       this._drawCatchArrows(ctx, outerR, Math.PI, 1);
       this._drawCatchArrows(ctx, outerR, 0, 1);
 
-      // Center Horizon Portal core
-      ctx.fillStyle = this.feverActive ? 'rgba(255, 209, 102, 0.22)' : 'rgba(13, 24, 42, 0.80)';
+      ctx.fillStyle = feverActive ? 'rgba(255, 209, 102, 0.22)' : 'rgba(13, 24, 42, 0.80)';
       ctx.beginPath();
       ctx.arc(this.cx, this.cy, 28 + spec.bass * 5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = this.feverActive ? '#ffd166' : 'rgba(56, 189, 248, 0.55)';
+      ctx.strokeStyle = feverActive ? '#ffd166' : 'rgba(56, 189, 248, 0.55)';
       ctx.lineWidth = 2;
       ctx.stroke();
     }
 
-    _renderNotes(ctx, songTime) {
+    _renderNotes(ctx, songTime, chart, noteManager, cam) {
+      const notes = noteManager.getActiveNotes(songTime, chart.approachSec);
+
       // 1. Connected white Catch Rail spline per catchChainId
       let prevCatch = null;
-      for (const n of this.notes) {
-        if (n.judged || n.type !== 'catch') {
-          if (n.type !== 'catch') prevCatch = null;
+      for (const n of notes) {
+        if (n.type !== 'catch') {
+          prevCatch = null;
           continue;
         }
-        const u = (n.time - songTime) / this.approachSec;
+        const u = (n.time - songTime) / chart.approachSec;
         if (u <= 1.0 && u >= -0.20) {
           const r = this._projectRadius(u);
-          const scrA = n.angle - this.stageAngle;
+          const scrA = CircularCoordinateSystem.worldToViewport(n.angle, cam);
           if (prevCatch && prevCatch.catchChainId && prevCatch.catchChainId === n.catchChainId) {
-            const uPrev = (prevCatch.time - songTime) / this.approachSec;
+            const uPrev = (prevCatch.time - songTime) / chart.approachSec;
             if (uPrev <= 1.0 && uPrev >= -0.20) {
               const rPrev = this._projectRadius(uPrev);
-              const scrPrev = prevCatch.angle - this.stageAngle;
+              const scrPrev = CircularCoordinateSystem.worldToViewport(prevCatch.angle, cam);
               ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
               ctx.lineWidth = 3;
               ctx.beginPath();
@@ -995,16 +605,16 @@
         }
       }
 
-      // 2. Dual-Thumb Chord golden connecting line
-      for (let i = 0; i < this.notes.length - 1; i++) {
-        const a = this.notes[i];
-        const b = this.notes[i + 1];
-        if (!a.judged && !b.judged && a.chordGroup && b.chordGroup && a.chordGroup === b.chordGroup) {
-          const u = (a.time - songTime) / this.approachSec;
+      // 2. Chord golden connecting line
+      for (let i = 0; i < notes.length - 1; i++) {
+        const a = notes[i];
+        const b = notes[i + 1];
+        if (a.chordGroup && b.chordGroup && a.chordGroup === b.chordGroup) {
+          const u = (a.time - songTime) / chart.approachSec;
           if (u <= 1.0 && u >= -0.12) {
             const r = this._projectRadius(u);
-            const sA = a.angle - this.stageAngle;
-            const sB = b.angle - this.stageAngle;
+            const sA = CircularCoordinateSystem.worldToViewport(a.angle, cam);
+            const sB = CircularCoordinateSystem.worldToViewport(b.angle, cam);
             ctx.strokeStyle = 'rgba(255, 209, 102, 0.65)';
             ctx.lineWidth = 2.4;
             ctx.beginPath();
@@ -1015,30 +625,29 @@
         }
       }
 
-      // 3. Active Notes in unified rotating coordinates
-      for (const n of this.notes) {
-        if (n.judged) continue;
-
+      // 3. Individual Notes
+      for (const n of notes) {
         if (n.type === 'hold') {
-          const uHead = n.holding ? 0 : (n.time - songTime) / this.approachSec;
-          const uTail = (n.endTime - songTime) / this.approachSec;
+          const uHead = n.holding ? 0 : (n.time - songTime) / chart.approachSec;
+          const uTail = (n.endTime - songTime) / chart.approachSec;
           if (uTail > 1.0 || uHead < -0.20) continue;
 
-          const startT = Math.max(n.holding ? songTime : n.time, songTime + this.approachSec * -0.15);
-          const clampEndT = Math.min(n.endTime, songTime + this.approachSec);
+          const startT = Math.max(n.holding ? songTime : n.time, songTime - chart.approachSec * 0.15);
+          const clampEndT = Math.min(n.endTime, songTime + chart.approachSec);
           if (clampEndT <= startT) continue;
 
           const steps = 16;
-          const dur = Math.max(0.05, n.endTime - n.time);
+          const dur = Math.max(0.05, n.holdDuration);
           ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
           ctx.lineWidth = 11;
           ctx.lineCap = 'round';
           ctx.beginPath();
           for (let s = 0; s <= steps; s++) {
             const tS = startT + ((clampEndT - startT) * s) / steps;
-            const uS = (tS - songTime) / this.approachSec;
+            const uS = (tS - songTime) / chart.approachSec;
             const rS = this._projectRadius(uS);
-            const aS = lerpAngle(n.angle, n.endAngle, Math.max(0, Math.min(1, (tS - n.time) / dur))) - this.stageAngle;
+            const worldA = CircularCoordinateSystem.lerpAngle(n.angle, n.endAngle, clamp((tS - n.time) / dur, 0, 1));
+            const aS = CircularCoordinateSystem.worldToViewport(worldA, cam);
             const px = this.cx + Math.cos(aS) * rS;
             const py = this.cy + Math.sin(aS) * rS;
             if (s === 0) ctx.moveTo(px, py);
@@ -1050,7 +659,12 @@
           ctx.lineWidth = 3;
           ctx.stroke();
 
-          const hAng = lerpAngle(n.angle, n.endAngle, n.holding ? Math.max(0, Math.min(1, (songTime - n.time) / dur)) : 0) - this.stageAngle;
+          const hWorld = CircularCoordinateSystem.lerpAngle(
+            n.angle,
+            n.endAngle,
+            n.holding ? clamp((songTime - n.time) / dur, 0, 1) : 0
+          );
+          const hAng = CircularCoordinateSystem.worldToViewport(hWorld, cam);
           const hR = this._projectRadius(Math.max(0, uHead));
           ctx.fillStyle = '#ffffff';
           ctx.beginPath();
@@ -1059,31 +673,44 @@
           continue;
         }
 
-        const u = (n.time - songTime) / this.approachSec;
+        const u = (n.time - songTime) / chart.approachSec;
         if (u > 1.0 || u < -0.22) continue;
-
         const fadeAlpha = u > 0.85 ? Math.max(0, (1.0 - u) / 0.15) : 1;
 
-        if (n.type === 'rotate') {
-          const arrowCol = n.dir > 0 ? '#ff4757' : '#38bdf8';
-          const arcR = this.ringR + 24 + Math.max(0, u) * 30;
-          const baseAng = n.dir > 0 ? -Math.PI * 0.28 : -Math.PI * 0.72;
-          const sweep = n.dir * 0.85;
+        if (n.type === 'rotate' || n.type === 'directional') {
+          const isDirectional = n.type === 'directional';
+          const dir = n.direction || 1;
+          const baseCol = isDirectional
+            ? (dir > 0 ? '#f59e0b' : '#a855f7')
+            : (dir > 0 ? '#ff4757' : '#38bdf8');
+          const arrowCol = n.wrongDirDetected ? '#f43f5e' : baseCol;
+          const arcR = this.ringR + (isDirectional ? 18 : 26) + Math.max(0, u) * 28;
+          const baseAng = dir > 0 ? -Math.PI * 0.28 : -Math.PI * 0.72;
+          const sweep = dir * (isDirectional ? 0.62 : 0.88);
           const endA = baseAng + sweep;
 
           ctx.save();
           ctx.globalAlpha = fadeAlpha;
-          ctx.strokeStyle = arrowCol;
-          ctx.lineWidth = 9;
+
+          // Track background + filled rotational progress arc
+          ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+          ctx.lineWidth = isDirectional ? 7 : 9;
           ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.arc(this.cx, this.cy, arcR, Math.min(baseAng, endA), Math.max(baseAng, endA));
           ctx.stroke();
 
+          ctx.strokeStyle = arrowCol;
+          ctx.lineWidth = isDirectional ? 7 : 9;
+          ctx.beginPath();
+          const progEnd = baseAng + sweep * (n.rotationProgress > 0 ? Math.max(0.25, n.rotationProgress) : 1);
+          ctx.arc(this.cx, this.cy, arcR, Math.min(baseAng, progEnd), Math.max(baseAng, progEnd));
+          ctx.stroke();
+
           const tipX = this.cx + Math.cos(endA) * arcR;
           const tipY = this.cy + Math.sin(endA) * arcR;
           ctx.translate(tipX, tipY);
-          ctx.rotate(endA + (n.dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5));
+          ctx.rotate(endA + (dir > 0 ? Math.PI * 0.5 : -Math.PI * 0.5));
           ctx.fillStyle = '#ffd166';
           ctx.beginPath();
           ctx.moveTo(10, 0);
@@ -1099,13 +726,16 @@
           ctx.font = '800 12px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'center';
           ctx.fillStyle = arrowCol;
-          ctx.fillText(n.dir > 0 ? 'PUTAR KANAN >>' : '<< PUTAR KIRI', this.cx, this.cy - this.ringR + 22);
+          const label = isDirectional
+            ? (dir > 0 ? 'TWIST CW >>' : '<< TWIST CCW')
+            : (dir > 0 ? 'PUTAR KANAN >>' : '<< PUTAR KIRI');
+          ctx.fillText(label, this.cx, this.cy - this.ringR + 22);
           ctx.restore();
           continue;
         }
 
         const r = this._projectRadius(u);
-        const scrAng = n.angle - this.stageAngle;
+        const scrAng = CircularCoordinateSystem.worldToViewport(n.angle, cam);
         const depthScale = Math.max(0.25, r / this.ringR);
 
         if (n.type === 'catch') {
@@ -1124,7 +754,6 @@
           continue;
         }
 
-        // Curved Arc Tap / Flick note rotated cleanly with unified world
         const arcHalfSpan = 0.095;
         const arcThick = Math.max(5, 13 * depthScale);
         ctx.save();
@@ -1161,9 +790,9 @@
       }
     }
 
-    _renderCenterMascot(ctx, songTime, spec) {
+    _renderCenterMascot(ctx, songTime, bpm, spec, angularVel, feverActive) {
       if (!global.AuraMascot) return;
-      const clampedTilt = Math.max(-0.45, Math.min(0.45, this.steerVel * 0.10));
+      const clampedTilt = clamp(angularVel * 0.10, -0.45, 0.45);
       global.AuraMascot.draw(ctx, {
         x: this.cx,
         y: this.cy,
@@ -1172,9 +801,9 @@
         variant: 'rotaeno',
         mood: this.runnerMood,
         tilt: clampedTilt,
-        feverActive: this.feverActive,
+        feverActive,
         bassEnergy: spec.bass,
-        bpm: this.bpm
+        bpm
       });
     }
 
@@ -1254,15 +883,18 @@
       }
     }
 
-    _renderHudHints(ctx, w, h, songTime) {
-      const pct = Math.max(0, Math.min(1, songTime / Math.max(1, this.duration)));
+    _renderHudHints(ctx, songTime, duration, feverActive, gyroActive, showDebug) {
+      const w = this.width;
+      const h = this.height;
+      const pct = clamp(songTime / Math.max(1, duration), 0, 1);
       ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
       ctx.fillRect(0, h - 4, w, 4);
-      ctx.fillStyle = this.feverActive ? '#ffd166' : '#05d594';
+      ctx.fillStyle = feverActive ? '#ffd166' : '#05d594';
       ctx.fillRect(0, h - 4, w * pct, 4);
 
-      ctx.fillStyle = 'rgba(13, 19, 31, 0.80)';
-      ctx.strokeStyle = this.gyroActive ? '#05d594' : 'rgba(255,255,255,0.22)';
+      // Calibration / Gyro Reset Pill
+      ctx.fillStyle = 'rgba(13, 19, 31, 0.82)';
+      ctx.strokeStyle = gyroActive ? '#05d594' : 'rgba(255,255,255,0.22)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.roundRect(w - 130, 48, 114, 28, 14);
@@ -1271,8 +903,18 @@
 
       ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = this.gyroActive ? '#05d594' : '#cbd5e1';
-      ctx.fillText(this.gyroActive ? 'GYRO ON • RESET' : 'TOUCH / GYRO', w - 73, 66);
+      ctx.fillStyle = gyroActive ? '#05d594' : '#cbd5e1';
+      ctx.fillText(gyroActive ? 'GYRO ON • RESET' : 'TOUCH / GYRO', w - 73, 66);
+
+      // Diagnostics Pill
+      ctx.fillStyle = showDebug ? 'rgba(56, 189, 248, 0.25)' : 'rgba(13, 19, 31, 0.72)';
+      ctx.strokeStyle = showDebug ? '#38bdf8' : 'rgba(255,255,255,0.18)';
+      ctx.beginPath();
+      ctx.roundRect(w - 184, 48, 46, 28, 14);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = showDebug ? '#e0f2fe' : '#94a3b8';
+      ctx.fillText('DBG', w - 161, 66);
 
       ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
       ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
@@ -1286,6 +928,462 @@
         ctx.fillText(`MULAI DALAM ${Math.ceil(-songTime)}...`, this.cx, this.cy - 68);
       }
       ctx.textAlign = 'left';
+    }
+
+    _renderDiagnostics(ctx, d) {
+      const boxW = 248;
+      const boxH = 148;
+      const bx = 12;
+      const by = Math.max(54, this.height - boxH - 26);
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(6, 11, 20, 0.84)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, boxW, boxH, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '600 10px monospace';
+      ctx.fillStyle = '#e2e8f0';
+      ctx.textAlign = 'left';
+
+      const lastJ = d.lastJudgment ? `${d.lastJudgment.tier} (${d.lastJudgment.dtMs}ms)` : '-';
+      const nextN = d.nextNote
+        ? `#${d.nextNote.id} ${d.nextNote.type} in ${d.nextNote.dtMs}ms (${d.nextNote.actualDispDeg}/${d.nextNote.requiredDeg}°)`
+        : '-';
+
+      const lines = [
+        `SRC: ${d.sensorSource} @ ${d.sensorHz}Hz | ${d.fps} FPS`,
+        `GYRO Z raw/proc: ${d.rawGyroZ.toFixed(2)} / ${d.processedGyroZ.toFixed(2)} rad/s`,
+        `ANG cont/norm: ${d.continuousAngleDeg.toFixed(1)}° / ${d.normalizedAngleDeg.toFixed(1)}°`,
+        `REF/GRAV: ${d.referenceAngleDeg.toFixed(1)}° / ${d.gravityAngleDeg.toFixed(1)}°`,
+        `VEL/DIR: ${d.angularVelocityDegSec.toFixed(0)}°/s (${d.rotationDirection})`,
+        `CLK raw/eff: ${d.audioTimeSec.toFixed(2)}s / ${d.effectiveTimeSec.toFixed(2)}s`,
+        `NEXT: ${nextN}`,
+        `LAST: ${lastJ}`
+      ];
+      for (let i = 0; i < lines.length; i++) {
+        ctx.fillText(lines[i], bx + 8, by + 16 + i * 16);
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Public RotaenoEngine orchestrator matching AuraBeat's engine lifecycle interface.
+   */
+  class RotaenoEngine {
+    constructor(opts) {
+      this.canvas = opts.canvas;
+      this.sound = opts.soundEngine;
+      this.noFail = Boolean(opts.noFail);
+      this.onHudUpdate = opts.onHudUpdate || (() => {});
+      this.onFinish = opts.onFinish || (() => {});
+      this.onPause = opts.onPause || (() => {});
+      this.showDebug = Boolean(opts.debugOverlay);
+
+      this.calibration = new CalibrationManager({
+        sensitivity: Number(opts.gyroSensitivity) || 1.0,
+        audioOffsetMs: 0,
+        inputOffsetMs: 0
+      });
+      this.motionProcessor = new MotionProcessor(this.calibration);
+      this.rotation = new RotationController(this.calibration);
+      this.timing = new AudioTimingEngine(this.calibration, () => this.sound.getSongTime());
+      this.chart = new ChartEngine(opts.chart, opts.noteSpeed || 1.0);
+      this.judgment = new JudgmentEngine({
+        ...this.chart.timingWindows,
+        noFail: this.noFail
+      });
+      this.noteManager = new NoteManager(this.chart);
+      this.interactions = new NoteInteractionHandler(this.chart, this.noteManager, this.judgment);
+      this.sensorManager = new SensorManager(this.motionProcessor);
+      this.renderer = new GameplayRenderer(this.canvas, { coverUrl: opts.coverUrl });
+
+      this.activeTouches = new Map();
+      this.touchState = { activeSideHold: [0, 0] };
+      this.keysDown = new Set();
+      this._mouseSide = null;
+      this._lastHudEmitMs = 0;
+
+      this.running = false;
+      this.paused = false;
+      this.finished = false;
+      this.rafId = null;
+
+      this._onResize = () => this.renderer.resize();
+      this._onTouchStart = this._handleTouchStart.bind(this);
+      this._onTouchMove = this._handleTouchMove.bind(this);
+      this._onTouchEnd = this._handleTouchEnd.bind(this);
+      this._onMouseDown = this._handleMouseDown.bind(this);
+      this._onMouseUp = this._handleMouseUp.bind(this);
+      this._onKeyDown = this._handleKeyDown.bind(this);
+      this._onKeyUp = this._handleKeyUp.bind(this);
+      this._loop = this._tick.bind(this);
+    }
+
+    start() {
+      this.renderer.resize();
+      this.renderer.resetVisuals();
+      this.motionProcessor.reset();
+      this.calibration.startCalibration(4);
+      this.rotation.reset(0);
+      this.timing.reset();
+      this.judgment.reset();
+      this.noteManager.reset(this.chart);
+      this.interactions.reset(this.chart);
+      this.activeTouches.clear();
+      this.touchState.activeSideHold = [0, 0];
+
+      window.addEventListener('resize', this._onResize);
+      this.canvas.addEventListener('touchstart', this._onTouchStart, { passive: false });
+      this.canvas.addEventListener('touchmove', this._onTouchMove, { passive: false });
+      this.canvas.addEventListener('touchend', this._onTouchEnd, { passive: false });
+      this.canvas.addEventListener('touchcancel', this._onTouchEnd, { passive: false });
+      this.canvas.addEventListener('mousedown', this._onMouseDown);
+      window.addEventListener('mouseup', this._onMouseUp);
+      window.addEventListener('keydown', this._onKeyDown);
+      window.addEventListener('keyup', this._onKeyUp);
+
+      this.sensorManager.requestPermissionOnGesture();
+      this.sensorManager.start();
+
+      this.running = true;
+      this.paused = false;
+      this.finished = false;
+      this.sound.startSong(this.sound.currentBuffer, 2.0);
+      this._emitHud();
+      this.rafId = requestAnimationFrame(this._loop);
+    }
+
+    pause() {
+      if (!this.running || this.paused) return;
+      this.paused = true;
+      this.timing.pause();
+      this.sensorManager.pause();
+      this.activeTouches.clear();
+      this.touchState.activeSideHold = [0, 0];
+      this.sound.pauseSong();
+    }
+
+    resume() {
+      if (!this.running || !this.paused) return;
+      this.paused = false;
+      this.timing.resume();
+      this.sensorManager.resume();
+      this.sound.resumeSong();
+      this.rafId = requestAnimationFrame(this._loop);
+    }
+
+    destroy() {
+      this.running = false;
+      if (this.rafId) cancelAnimationFrame(this.rafId);
+      this.sensorManager.stop();
+      window.removeEventListener('resize', this._onResize);
+      this.canvas.removeEventListener('touchstart', this._onTouchStart);
+      this.canvas.removeEventListener('touchmove', this._onTouchMove);
+      this.canvas.removeEventListener('touchend', this._onTouchEnd);
+      this.canvas.removeEventListener('touchcancel', this._onTouchEnd);
+      this.canvas.removeEventListener('mousedown', this._onMouseDown);
+      window.removeEventListener('mouseup', this._onMouseUp);
+      window.removeEventListener('keydown', this._onKeyDown);
+      window.removeEventListener('keyup', this._onKeyUp);
+      this.sound.stopSong();
+    }
+
+    recalibrateGyro() {
+      const snap = this.motionProcessor.getSnapshot();
+      this.calibration.startCalibration(3);
+      this.motionProcessor.reset();
+      this.rotation.resetSensorOffset(true);
+      this.renderer.pushCenterBanner('GYRO RESET!', '#38bdf8');
+      return snap;
+    }
+
+    _processJudgmentEvents(events) {
+      if (!events || events.length === 0) return;
+      let changed = false;
+      for (const ev of events) {
+        changed = true;
+        this.renderer.emitJudgmentEffect(ev, this.judgment.combo);
+        if (ev.tier === 'TICK') {
+          this.sound.playSfx('sliderTick', 0.65);
+        } else if (ev.tier === JUDGMENT_TIERS.MISS) {
+          // Mild miss visual feedback handled by renderer
+        } else {
+          if (ev.noteType === 'catch') this.sound.playSfx('sliderTick', 0.8);
+          else if (ev.noteType === 'rotate' || ev.noteType === 'directional' || ev.noteType === 'flick') this.sound.playSfx('spinTick', 0.9);
+          else this.sound.playSfx(ev.tier === JUDGMENT_TIERS.PERFECT ? 'dashAir' : 'hitGood', 0.78);
+        }
+      }
+      if (changed) {
+        this._emitHud();
+        if (this.judgment.failed && !this.finished) {
+          this._finishSong();
+        }
+      }
+    }
+
+    _handleControlPillTap(lx, ly) {
+      const w = this.renderer.width;
+      if (ly >= 44 && ly <= 84) {
+        if (lx >= w - 134 && lx <= w - 12) {
+          this.recalibrateGyro();
+          return true;
+        }
+        if (lx >= w - 190 && lx <= w - 136) {
+          this.showDebug = !this.showDebug;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    _handleTouchStart(e) {
+      e.preventDefault();
+      if (!this.running || this.paused || this.finished) return;
+      this.sensorManager.requestPermissionOnGesture();
+
+      const rect = this.canvas.getBoundingClientRect();
+      const songTime = this.timing.effectiveTimeSec;
+
+      for (const t of e.changedTouches) {
+        const lx = t.clientX - rect.left;
+        const ly = t.clientY - rect.top;
+        if (this._handleControlPillTap(lx, ly)) continue;
+
+        const sideIdx = lx < this.renderer.width * 0.5 ? 0 : 1;
+        this.renderer.sideFlash[sideIdx] = 1;
+        this.touchState.activeSideHold[sideIdx]++;
+
+        const res = this.interactions.handleTap(songTime, sideIdx, this.rotation);
+        if (res.event) {
+          if (global.AuraBeatAndroid && typeof global.AuraBeatAndroid.vibrate === 'function') {
+            global.AuraBeatAndroid.vibrate(11);
+          }
+          this._processJudgmentEvents([res.event]);
+        }
+
+        this.activeTouches.set(t.identifier, {
+          sideIdx,
+          startX: t.clientX,
+          startY: t.clientY,
+          lastX: t.clientX,
+          startMs: performance.now(),
+          armedFlick: res.armedFlick
+        });
+      }
+    }
+
+    _handleTouchMove(e) {
+      e.preventDefault();
+      if (!this.running || this.paused || this.finished) return;
+      const songTime = this.timing.effectiveTimeSec;
+      const nowMs = performance.now();
+
+      for (const t of e.changedTouches) {
+        const st = this.activeTouches.get(t.identifier);
+        if (!st) continue;
+        const dx = t.clientX - st.lastX;
+        st.lastX = t.clientX;
+
+        const totalDx = t.clientX - st.startX;
+        const totalDy = t.clientY - st.startY;
+        const dist = Math.hypot(totalDx, totalDy);
+
+        if (dist > 8) {
+          const deltaRad = (dx / Math.max(180, this.renderer.width * 0.42)) * Math.PI * 1.15 * this.calibration.sensitivity;
+          this.rotation.applyManualDelta(deltaRad, songTime);
+        }
+
+        if (st.armedFlick && !st.armedFlick.judged && dist >= 14) {
+          const elapsed = Math.max(0.016, (nowMs - st.startMs) / 1000);
+          const ev = this.interactions.handleFlick(
+            st.armedFlick,
+            songTime,
+            { distPx: dist, speedPxSec: dist / elapsed, dx: totalDx },
+            this.rotation
+          );
+          if (ev) {
+            st.armedFlick = null;
+            this._processJudgmentEvents([ev]);
+          }
+        }
+      }
+    }
+
+    _handleTouchEnd(e) {
+      e.preventDefault();
+      const songTime = this.timing.effectiveTimeSec;
+      for (const t of e.changedTouches) {
+        const st = this.activeTouches.get(t.identifier);
+        if (st) {
+          if (st.armedFlick && !st.armedFlick.judged) {
+            const dist = Math.hypot(t.clientX - st.startX, t.clientY - st.startY);
+            const elapsed = Math.max(0.02, (performance.now() - st.startMs) / 1000);
+            const ev = this.interactions.handleFlick(
+              st.armedFlick,
+              songTime,
+              { distPx: dist, speedPxSec: dist / elapsed, dx: t.clientX - st.startX },
+              this.rotation
+            );
+            if (ev) this._processJudgmentEvents([ev]);
+          }
+          this.touchState.activeSideHold[st.sideIdx] = Math.max(0, this.touchState.activeSideHold[st.sideIdx] - 1);
+          this.activeTouches.delete(t.identifier);
+        }
+      }
+    }
+
+    _handleMouseDown(e) {
+      if (!this.running || this.paused || this.finished) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const lx = e.clientX - rect.left;
+      const ly = e.clientY - rect.top;
+      if (this._handleControlPillTap(lx, ly)) return;
+
+      const sideIdx = lx < this.renderer.width * 0.5 ? 0 : 1;
+      this._mouseSide = sideIdx;
+      this.renderer.sideFlash[sideIdx] = 1;
+      this.touchState.activeSideHold[sideIdx]++;
+
+      const res = this.interactions.handleTap(this.timing.effectiveTimeSec, sideIdx, this.rotation, { immediateFlick: true });
+      if (res.event) this._processJudgmentEvents([res.event]);
+    }
+
+    _handleMouseUp() {
+      if (this._mouseSide !== null && this._mouseSide !== undefined) {
+        this.touchState.activeSideHold[this._mouseSide] = Math.max(0, this.touchState.activeSideHold[this._mouseSide] - 1);
+        this._mouseSide = null;
+      }
+    }
+
+    _handleKeyDown(e) {
+      if (e.repeat) return;
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        this.onPause();
+        return;
+      }
+      if (e.code === 'F3') {
+        e.preventDefault();
+        this.showDebug = !this.showDebug;
+        return;
+      }
+      if (!this.running || this.paused || this.finished) return;
+
+      this.keysDown.add(e.code);
+      if (e.code === 'KeyF' || e.code === 'KeyD') {
+        this.renderer.sideFlash[0] = 1;
+        this.touchState.activeSideHold[0]++;
+        const res = this.interactions.handleTap(this.timing.effectiveTimeSec, 0, this.rotation, { immediateFlick: true });
+        if (res.event) this._processJudgmentEvents([res.event]);
+      } else if (e.code === 'KeyJ' || e.code === 'KeyK') {
+        this.renderer.sideFlash[1] = 1;
+        this.touchState.activeSideHold[1]++;
+        const res = this.interactions.handleTap(this.timing.effectiveTimeSec, 1, this.rotation, { immediateFlick: true });
+        if (res.event) this._processJudgmentEvents([res.event]);
+      }
+    }
+
+    _handleKeyUp(e) {
+      if (!this.keysDown.has(e.code)) return;
+      this.keysDown.delete(e.code);
+      if (e.code === 'KeyF' || e.code === 'KeyD') {
+        this.touchState.activeSideHold[0] = Math.max(0, this.touchState.activeSideHold[0] - 1);
+      } else if (e.code === 'KeyJ' || e.code === 'KeyK') {
+        this.touchState.activeSideHold[1] = Math.max(0, this.touchState.activeSideHold[1] - 1);
+      }
+    }
+
+    _emitHud() {
+      this._lastHudEmitMs = performance.now();
+      const summary = this.judgment.getResultSummary('rotaeno');
+      this.onHudUpdate({
+        score: summary.score,
+        combo: this.judgment.combo,
+        maxCombo: summary.maxCombo,
+        accuracy: summary.accuracy,
+        hp: summary.hp,
+        maxHp: summary.maxHp,
+        fever: summary.fever,
+        feverActive: summary.feverActive,
+        perfect: summary.perfect,
+        great: summary.great,
+        good: summary.good,
+        miss: summary.miss
+      });
+    }
+
+    _finishSong() {
+      if (this.finished) return;
+      this.finished = true;
+      this.running = false;
+      this.sensorManager.stop();
+      this.sound.stopSong();
+      this.onFinish(this.judgment.getResultSummary('rotaeno'));
+    }
+
+    _tick(nowMs) {
+      if (!this.running || this.paused || this.finished) return;
+
+      const tickInfo = this.timing.tick(nowMs);
+      const dt = tickInfo.dt;
+      const songTime = tickInfo.effectiveTimeSec;
+
+      this.sensorManager.poll(nowMs);
+
+      if (this.keysDown.has('ArrowLeft') || this.keysDown.has('KeyA')) {
+        this.rotation.applyKeyboardSteer(-1, dt, songTime);
+      }
+      if (this.keysDown.has('ArrowRight') || this.keysDown.has('KeyD')) {
+        this.rotation.applyKeyboardSteer(1, dt, songTime);
+      }
+
+      const motionSnap = this.motionProcessor.getSnapshot();
+      this.rotation.update(dt, songTime, motionSnap);
+
+      if (this.judgment.feverActive) {
+        this.judgment.updateFever(dt);
+        if (nowMs - this._lastHudEmitMs > 120) this._emitHud();
+      }
+
+      const events = this.interactions.update(songTime, dt, this.rotation, this.touchState);
+      this._processJudgmentEvents(events);
+      if (this.finished) return;
+
+      if (this.noteManager.allCompleted(songTime, this.chart.duration)) {
+        this._finishSong();
+        return;
+      }
+
+      const diag = this.showDebug
+        ? GameplayDiagnostics.capture({
+          motionProcessor: this.motionProcessor,
+          calibration: this.calibration,
+          rotationController: this.rotation,
+          timingEngine: this.timing,
+          noteManager: this.noteManager,
+          judgmentEngine: this.judgment
+        })
+        : null;
+
+      this.renderer.render({
+        dt,
+        songTime,
+        chart: this.chart,
+        rotationController: this.rotation,
+        noteManager: this.noteManager,
+        judgmentEngine: this.judgment,
+        soundEngine: this.sound,
+        diagnostics: diag,
+        showDebug: this.showDebug,
+        gyroActive: this.sensorManager.hasHardwareSensor
+      });
+
+      this.rafId = requestAnimationFrame(this._loop);
     }
   }
 

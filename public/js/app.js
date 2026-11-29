@@ -25,6 +25,7 @@
     noFail: false,
     mobileMode: 'musedash',
     gyroSensitivity: 1.0,
+    rotaenoDebug: false,
     serverUrl: ''
   };
 
@@ -656,6 +657,7 @@
       swapTouch: state.settings.swapTouch,
       noFail: state.settings.noFail,
       gyroSensitivity: state.settings.gyroSensitivity,
+      debugOverlay: Boolean(state.settings.rotaenoDebug),
       onHudUpdate: updateHud,
       onPause: togglePause,
       onFinish: (results) => showResultModal(track, chart, results)
@@ -766,6 +768,8 @@
     const valGyro = document.getElementById('val-gyro');
     if (inpGyro) inpGyro.value = state.settings.gyroSensitivity || 1.0;
     if (valGyro) valGyro.textContent = `${Number(state.settings.gyroSensitivity || 1.0).toFixed(1)}x`;
+    const inpRotaenoDbg = document.getElementById('inp-rotaeno-debug');
+    if (inpRotaenoDbg) inpRotaenoDbg.checked = Boolean(state.settings.rotaenoDebug);
 
     const currentBridgeUrl = global.AuraBeatAndroid?.getServerUrl?.() || '';
     document.getElementById('inp-server-url').value = state.settings.serverUrl || currentBridgeUrl;
@@ -824,6 +828,13 @@
       inpGyro.oninput = () => {
         state.settings.gyroSensitivity = Number(inpGyro.value);
         document.getElementById('val-gyro').textContent = `${state.settings.gyroSensitivity.toFixed(1)}x`;
+        saveSettings();
+      };
+    }
+    const inpRotaenoDbg = document.getElementById('inp-rotaeno-debug');
+    if (inpRotaenoDbg) {
+      inpRotaenoDbg.onchange = (e) => {
+        state.settings.rotaenoDebug = Boolean(e.target.checked);
         saveSettings();
       };
     }

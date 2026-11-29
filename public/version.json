@@ -1,14 +1,14 @@
 {
-  "version": "1.7.0",
+  "version": "1.8.0",
   "desktop": {
-    "version": "1.7.0",
+    "version": "1.8.0",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "AuraBeat v1.7.0: Rombak Rotaeno 1:1 sesuai game asli — zona kiri & kanan (panah ◀ ▶), rotasi dunia terpadu 1:1 gravitasi anti-gimbal-lock, not Catch merah, Tap/Slide/Flick jempol kiri-kanan, dan Rotate lebih responsif."
+    "notes": "AuraBeat v1.8.0: Arsitektur Rotaeno modular penuh (CircularCoordinateSystem, Hardware IMU SensorManager, 4-tier Judgment, Directional/Rotate/Special notes, Diagnostics HUD & test suite lengkap)."
   },
   "android": {
-    "versionCode": 12,
-    "versionName": "1.7.0",
+    "versionCode": 13,
+    "versionName": "1.8.0",
     "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
-    "notes": "AuraBeat v1.7.0: Rombak Rotaeno 1:1 sesuai game asli — zona kiri & kanan (panah ◀ ▶), rotasi dunia terpadu 1:1 gravitasi anti-gimbal-lock, not Catch merah, Tap/Slide/Flick jempol kiri-kanan, dan Rotate lebih responsif."
+    "notes": "AuraBeat v1.8.0: Arsitektur Rotaeno modular penuh (CircularCoordinateSystem, Hardware IMU SensorManager, 4-tier Judgment, Directional/Rotate/Special notes, Diagnostics HUD & test suite lengkap)."
   }
 }

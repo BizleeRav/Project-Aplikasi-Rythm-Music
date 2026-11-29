@@ -205,6 +205,16 @@ public class AuraBeatBridge {
     }
 
     @JavascriptInterface
+    public void setMotionSensorsActive(boolean active) {
+        activity.setMotionSensorsActive(active);
+    }
+
+    @JavascriptInterface
+    public String getMotionSnapshot() {
+        return activity.getMotionSnapshotJson();
+    }
+
+    @JavascriptInterface
     public void vibrate(int ms) {
         try {
             Vibrator v = (Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE);
@@ -233,6 +243,10 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -273,7 +287,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements SensorEventListener {
     private static final String PREFS_NAME = "aurabeat_prefs";
     private static final String KEY_SERVER_URL = "server_url";
     private static final String DEFAULT_URL = "${DEFAULT_SERVER_URL}";
@@ -288,6 +302,21 @@ public class MainActivity extends Activity {
     private String currentUrl;
     private volatile String cachedVisitorData = null;
     private volatile boolean updateDialogShown = false;
+    private SensorManager sensorManager;
+    private Sensor gameRotSensor;
+    private Sensor gyroSensor;
+    private Sensor accelSensor;
+    private volatile boolean motionSensorsRequested = false;
+    private boolean motionSensorsRegistered = false;
+    private final float[] imuRotMatrix = new float[9];
+    private volatile float imuGx = 0f;
+    private volatile float imuGy = 9.81f;
+    private volatile float imuGz = 0f;
+    private volatile float imuGyroZ = 0f;
+    private volatile float imuHz = 0f;
+    private volatile long imuLastTsMs = 0L;
+    private volatile String imuMode = "none";
+    private long imuLastGyroNs = 0L;
     private final Map<String, String[]> streamUrlCache = new HashMap<>();
     private final ExecutorService downloadPool = Executors.newFixedThreadPool(4);
     private final Map<String, byte[]> audioBytesCache = new LinkedHashMap<String, byte[]>(4, 0.75f, true) {
@@ -303,6 +332,7 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(R.layout.activity_main);
         applyImmersiveMode();
+        initMotionSensors();
 
         // Pre-warm visitorData right at startup so first song skips sw.js_data latency
         new Thread(() -> {
@@ -1002,6 +1032,109 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void initMotionSensors() {
+        try {
+            sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+            if (sensorManager == null) return;
+            gameRotSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
+            if (gameRotSensor == null) {
+                gameRotSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+            }
+            gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+            accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        } catch (Throwable ignore) {}
+    }
+
+    public void setMotionSensorsActive(final boolean active) {
+        motionSensorsRequested = active;
+        runOnUiThread(() -> {
+            if (active) registerMotionListeners();
+            else unregisterMotionListeners();
+        });
+    }
+
+    private void registerMotionListeners() {
+        if (sensorManager == null || motionSensorsRegistered) return;
+        try {
+            if (gameRotSensor != null) {
+                sensorManager.registerListener(this, gameRotSensor, SensorManager.SENSOR_DELAY_GAME);
+            } else if (accelSensor != null) {
+                sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
+            }
+            if (gyroSensor != null) {
+                sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME);
+            }
+            motionSensorsRegistered = true;
+            imuLastGyroNs = 0L;
+        } catch (Throwable ignore) {}
+    }
+
+    private void unregisterMotionListeners() {
+        if (sensorManager == null || !motionSensorsRegistered) return;
+        try {
+            sensorManager.unregisterListener(this);
+        } catch (Throwable ignore) {}
+        motionSensorsRegistered = false;
+    }
+
+    public String getMotionSnapshotJson() {
+        return String.format(
+            java.util.Locale.US,
+            "{\\"gx\\":%.5f,\\"gy\\":%.5f,\\"gz\\":%.5f,\\"gyroZ\\":%.5f,\\"hz\\":%.1f,\\"ts\\":%d,\\"mode\\":\\"%s\\"}",
+            imuGx, imuGy, imuGz, imuGyroZ, imuHz, imuLastTsMs, imuMode
+        );
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        if (event == null || event.sensor == null || event.values == null) return;
+        final int type = event.sensor.getType();
+        final long nowMs = System.currentTimeMillis();
+        if (type == Sensor.TYPE_GAME_ROTATION_VECTOR || type == Sensor.TYPE_ROTATION_VECTOR) {
+            try {
+                SensorManager.getRotationMatrixFromVector(imuRotMatrix, event.values);
+                imuGx = imuRotMatrix[6] * 9.81f;
+                imuGy = imuRotMatrix[7] * 9.81f;
+                imuGz = imuRotMatrix[8] * 9.81f;
+                imuMode = "android-imu";
+                imuLastTsMs = nowMs;
+            } catch (Throwable ignore) {}
+        } else if (type == Sensor.TYPE_GYROSCOPE && event.values.length >= 3) {
+            // Negate +Z angular rate so CW device turn (steering wheel right) aligns with positive gravity roll delta
+            imuGyroZ = -event.values[2];
+            if (imuLastGyroNs > 0L && event.timestamp > imuLastGyroNs) {
+                float instHz = 1_000_000_000f / (float) (event.timestamp - imuLastGyroNs);
+                if (instHz >= 5f && instHz <= 500f) {
+                    imuHz = imuHz > 0f ? (imuHz * 0.85f + instHz * 0.15f) : instHz;
+                }
+            }
+            imuLastGyroNs = event.timestamp;
+            if ("none".equals(imuMode)) imuMode = "android-gyro";
+            imuLastTsMs = nowMs;
+        } else if (type == Sensor.TYPE_ACCELEROMETER && gameRotSensor == null && event.values.length >= 3) {
+            imuGx = imuGx * 0.65f + event.values[0] * 0.35f;
+            imuGy = imuGy * 0.65f + event.values[1] * 0.35f;
+            imuGz = imuGz * 0.65f + event.values[2] * 0.35f;
+            if (!"android-imu".equals(imuMode)) imuMode = "android-accel";
+            imuLastTsMs = nowMs;
+        }
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+    @Override
+    protected void onPause() {
+        unregisterMotionListeners();
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (motionSensorsRequested) registerMotionListeners();
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
@@ -1019,6 +1152,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        unregisterMotionListeners();
         downloadPool.shutdownNow();
         if (webView != null) webView.destroy();
         super.onDestroy();

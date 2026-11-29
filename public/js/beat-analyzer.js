@@ -6,8 +6,8 @@
 (function (global) {
   'use strict';
 
-  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v7';
-  const CACHE_PREFIX = 'aurabeat_chart_v7_';
+  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v8';
+  const CACHE_PREFIX = 'aurabeat_chart_v8_';
   const MAX_CACHED_CHARTS = 40;
 
   const DIFFICULTY_PRESETS = {
@@ -754,13 +754,12 @@
     }
 
     /**
-     * Mobile Authentic Rotaeno 1:1 Chart Generator (v7)
-     * Centered on Left (PI, 9 o'clock) & Right (0, 3 o'clock) active thumb/catch fan zones in a unified rotating world:
-     * - horizonAngle drifts within comfortable handheld wrist range (+/-25 Easy, +/-40 Med, +/-52 Hard)
-     * - tap / multi-tap chords / flick: smooth sweeps within L/R active arcs (+/-24 deg of horizon)
-     * - catch: connected Ruby-Red Catch Trails (catchChainId) drifting cleanly along L/R Catch Lanes
-     * - slide ('hold'): curved track along active sector
-     * - rotate: Red CW (+1) / Blue CCW (-1) wrist slam shifting horizon smoothly
+     * Mobile Authentic Rotaeno Rotational Chart Generator (v8)
+     * Structured deterministic chart with:
+     *  - Full 360 continuous horizon arcs & Left (PI) / Right (0) active fan zones
+     *  - Consecutive alternating Rotate patterns & rapid Directional twist reversals
+     *  - Curved Hold slides, Ruby-Red Catch Trails, simultaneous Tap+Catch / Dual Chords & Flicks
+     *  - Full beatIndex, subdivision, requiredRotationRad, minAngularVel & eventMeta fields
      */
     generateRotaenoChart(features, difficulty = 'medium') {
       const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
@@ -768,12 +767,15 @@
       const { energy, fps } = features;
 
       const sortedStrengths = peaks.map(p => p.strength).sort((a, b) => b - a);
-      const rotateThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.11) - 1)] || 999;
-      const chordThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.16) - 1)] || 999;
-      const flickThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.24) - 1)] || 999;
+      const rotateThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.12) - 1)] || 999;
+      const chordThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.17) - 1)] || 999;
+      const flickThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.25) - 1)] || 999;
 
-      const maxHorizon = difficulty === 'easy' ? 0.44 : (difficulty === 'medium' ? 0.70 : 0.90);
-      let horizonAngle = 0; // 0 = Right (3 o'clock), PI = Left (9 o'clock)
+      const maxHorizon = difficulty === 'easy' ? 0.52 : (difficulty === 'medium' ? 0.92 : 1.25);
+      const reqRot = difficulty === 'easy' ? 0.20 : (difficulty === 'medium' ? 0.26 : 0.30);
+      const reqVel = difficulty === 'easy' ? 0.65 : (difficulty === 'medium' ? 0.85 : 1.05);
+
+      let horizonAngle = 0; // Continuous angular horizon
       let driftDir = 1;
       let prevSide = 'right';
       let sameSideCount = 0;
@@ -785,6 +787,9 @@
       let chordSeq = 0;
       let lastEndTime = -1;
       let lastRotateTime = -10;
+      let lastRotateDir = 1;
+      let consecutiveRotates = 0;
+      let lastDirNoteTime = -10;
       let lastChordTime = -10;
       let lastFlickTime = -10;
       const notes = [];
@@ -792,6 +797,15 @@
       const sectorAngle = (s, localOff) => {
         const base = s === 'left' ? (horizonAngle + Math.PI) : horizonAngle;
         return Math.round((base + localOff) * 1000) / 1000;
+      };
+
+      const beatMeta = (t, eventType = null) => {
+        const beatPos = (t - features.beatOffset) / Math.max(0.1, features.beatPeriod);
+        return {
+          beatIndex: Math.round(beatPos * 4) / 4,
+          subdivision: preset.subdiv <= 0.25 ? 16 : (preset.subdiv <= 0.5 ? 8 : 4),
+          eventMeta: eventType ? { kind: eventType, horizonRad: Math.round(horizonAngle * 1000) / 1000 } : null
+        };
       };
 
       for (let i = 0; i < peaks.length; i++) {
@@ -811,8 +825,8 @@
         }
         prevSide = side;
 
-        // Gentle smooth horizon drift within ergonomic handheld roll limits
-        const stepH = clamp((dt / Math.max(0.18, features.beatPeriod)) * 0.16, 0.06, 0.28);
+        // Smooth rotational flow across peaks
+        const stepH = clamp((dt / Math.max(0.18, features.beatPeriod)) * 0.18, 0.06, 0.30);
         horizonAngle += driftDir * stepH;
         if (horizonAngle > maxHorizon) {
           horizonAngle = maxHorizon;
@@ -822,7 +836,6 @@
           driftDir = 1;
         }
 
-        // Smooth local sweep inside +/-24 deg of sector center
         thumbOff += thumbDir * 0.14;
         if (thumbOff > 0.36) { thumbOff = 0.36; thumbDir = -1; }
         else if (thumbOff < -0.36) { thumbOff = -0.36; thumbDir = 1; }
@@ -830,16 +843,16 @@
         const nextPk = peaks[i + 1];
         const gapToNext = nextPk ? (nextPk.time - pk.time) : 1.5;
 
-        // Curved Slide ('hold') following gentle horizon drift
+        // 1. Curved Slide ('hold') tracking continuous rotational horizon
         if (preset.allowSlider && gapToNext >= 0.62 && pk.energy > 0.036) {
           const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.38 * fps));
           if (energy[checkFrame] >= pk.energy * 0.65) {
             inCatchTrail = false;
-            const holdDur = clamp(gapToNext - 0.18, 0.45, 1.2);
+            const holdDur = Math.round(clamp(gapToNext - 0.18, 0.45, 1.2) * 1000) / 1000;
             const endTime = Math.round((pk.time + holdDur) * 1000) / 1000;
             const startAng = sectorAngle(side, thumbOff * 0.6);
-            horizonAngle = clamp(horizonAngle + driftDir * clamp(holdDur * 0.28, 0.12, 0.35), -maxHorizon, maxHorizon);
-            const endAng = sectorAngle(side, -thumbOff * 0.4);
+            horizonAngle = clamp(horizonAngle + driftDir * clamp(holdDur * 0.32, 0.14, 0.38), -maxHorizon, maxHorizon);
+            const endAng = sectorAngle(side, -thumbOff * 0.45);
             lastEndTime = endTime;
 
             notes.push({
@@ -847,32 +860,67 @@
               type: 'hold',
               time: pk.time,
               endTime,
+              holdDuration: holdDur,
               side,
               angle: startAng,
-              endAngle: endAng
+              endAngle: endAng,
+              ...beatMeta(pk.time, 'curved-hold')
             });
             continue;
           }
         }
 
-        // Signature Rotate prompt (Red CW / Blue CCW) on major drops (Medium / Hard)
-        const minRotateGap = difficulty === 'hard' ? 1.8 : 2.6;
-        if (preset.allowClickAccent && pk.strength >= rotateThresh && pk.time - lastRotateTime >= minRotateGap) {
+        // 2. Signature Rotate & Consecutive Alternating Rotational Sequence
+        const minRotateGap = difficulty === 'hard' ? 1.15 : (difficulty === 'medium' ? 1.85 : 3.2);
+        const canFollowUpRotate = consecutiveRotates === 1 && (pk.time - lastRotateTime) >= 0.55 && (pk.time - lastRotateTime) <= 1.15 && difficulty !== 'easy';
+        if ((preset.allowClickAccent && pk.strength >= rotateThresh && pk.time - lastRotateTime >= minRotateGap) || canFollowUpRotate) {
           inCatchTrail = false;
+          const dir = canFollowUpRotate
+            ? -lastRotateDir
+            : (horizonAngle > 0.25 ? -1 : (horizonAngle < -0.25 ? 1 : -lastRotateDir));
           lastRotateTime = pk.time;
-          const dir = horizonAngle > 0 ? -1 : (horizonAngle < 0 ? 1 : (i % 2 === 0 ? 1 : -1));
-          horizonAngle = clamp(horizonAngle + dir * 0.32, -maxHorizon, maxHorizon);
+          lastRotateDir = dir;
+          consecutiveRotates = canFollowUpRotate ? 0 : 1;
+          horizonAngle = clamp(horizonAngle + dir * 0.34, -maxHorizon, maxHorizon);
           notes.push({
             id: notes.length + 1,
             type: 'rotate',
             time: pk.time,
-            angle: sectorAngle('right', 0),
-            dir
+            side: dir > 0 ? 'right' : 'left',
+            angle: sectorAngle(dir > 0 ? 'right' : 'left', 0),
+            direction: dir,
+            dir,
+            requiredRotationRad: reqRot,
+            minAngularVel: reqVel,
+            ...beatMeta(pk.time, canFollowUpRotate ? 'rotate-reversal' : 'rotate-drop')
+          });
+          continue;
+        }
+        consecutiveRotates = 0;
+
+        // 3. Directional Twist / Reversal accents (Medium / Hard)
+        const minDirGap = difficulty === 'hard' ? 1.55 : 2.55;
+        if (difficulty !== 'easy' && pk.strength >= chordThresh && (pk.time - lastDirNoteTime) >= minDirGap && (pk.time - lastRotateTime) >= 0.7) {
+          inCatchTrail = false;
+          lastDirNoteTime = pk.time;
+          const dir = i % 2 === 0 ? 1 : -1;
+          horizonAngle = clamp(horizonAngle + dir * 0.22, -maxHorizon, maxHorizon);
+          notes.push({
+            id: notes.length + 1,
+            type: 'directional',
+            time: pk.time,
+            side: dir > 0 ? 'right' : 'left',
+            angle: sectorAngle(dir > 0 ? 'right' : 'left', 0),
+            direction: dir,
+            dir,
+            requiredRotationRad: difficulty === 'hard' ? 0.20 : 0.17,
+            minAngularVel: difficulty === 'hard' ? 1.0 : 0.88,
+            ...beatMeta(pk.time, 'directional-twist')
           });
           continue;
         }
 
-        // Connected Ruby-Red Catch Trails along Left or Right Catch Lane (0 deg / 180 deg in rotated world)
+        // 4. Connected Ruby-Red Catch Trails (plus Simultaneous Tap + Catch on Hard strong downbeats)
         const isStream = dt <= features.beatPeriod * 0.62;
         if ((preset.allowClickAccent && (inCatchTrail || isStream || i % 5 === 2)) || (difficulty === 'easy' && i % 5 === 3)) {
           if (!inCatchTrail) {
@@ -886,8 +934,22 @@
             time: pk.time,
             side: catchSide,
             angle: sectorAngle(catchSide, 0),
-            catchChainId
+            catchChainId,
+            ...beatMeta(pk.time, 'catch-trail')
           });
+          if (difficulty === 'hard' && pk.strength >= rotateThresh && i % 2 === 0) {
+            chordSeq++;
+            const oppSide = catchSide === 'left' ? 'right' : 'left';
+            notes.push({
+              id: notes.length + 2,
+              type: 'tap',
+              time: pk.time,
+              side: oppSide,
+              angle: sectorAngle(oppSide, thumbOff * 0.3),
+              chordGroup: chordSeq,
+              ...beatMeta(pk.time, 'simultaneous-tap-catch')
+            });
+          }
           if (notes.filter(n => n.catchChainId === catchChainId).length >= 5) {
             inCatchTrail = false;
           }
@@ -896,7 +958,7 @@
 
         inCatchTrail = false;
 
-        // Dual-Thumb Multi-Tap Chord on strong accents (Medium / Hard)
+        // 5. Dual-Thumb Multi-Tap Chord on strong accents
         const minChordGap = difficulty === 'hard' ? 1.4 : 2.2;
         if (preset.allowDouble && pk.strength >= chordThresh && pk.time - lastChordTime >= minChordGap) {
           lastChordTime = pk.time;
@@ -907,7 +969,8 @@
             time: pk.time,
             side: 'left',
             angle: sectorAngle('left', thumbOff * 0.5),
-            chordGroup: chordSeq
+            chordGroup: chordSeq,
+            ...beatMeta(pk.time, 'dual-chord')
           });
           notes.push({
             id: notes.length + 2,
@@ -915,12 +978,13 @@
             time: pk.time,
             side: 'right',
             angle: sectorAngle('right', -thumbOff * 0.5),
-            chordGroup: chordSeq
+            chordGroup: chordSeq,
+            ...beatMeta(pk.time, 'dual-chord')
           });
           continue;
         }
 
-        // Omnidirectional Thumb Flick on bright treble peaks (Medium / Hard)
+        // 6. Deliberate Directional Thumb Flick on bright treble peaks
         const minFlickGap = difficulty === 'hard' ? 1.35 : 2.15;
         if (preset.allowClickAccent && pk.highBand > pk.lowBand && pk.strength >= flickThresh && pk.time - lastFlickTime >= minFlickGap) {
           lastFlickTime = pk.time;
@@ -929,17 +993,21 @@
             type: 'flick',
             time: pk.time,
             side,
-            angle: sectorAngle(side, thumbOff)
+            angle: sectorAngle(side, thumbOff),
+            flickDir: side === 'left' ? -1 : 1,
+            ...beatMeta(pk.time, 'flick')
           });
           continue;
         }
 
+        // 7. Standard Arc Tap
         notes.push({
           id: notes.length + 1,
           type: 'tap',
           time: pk.time,
           side,
-          angle: sectorAngle(side, thumbOff)
+          angle: sectorAngle(side, thumbOff),
+          ...beatMeta(pk.time)
         });
       }
 
@@ -948,15 +1016,17 @@
 
       return {
         mode: 'rotaeno',
+        version: 8,
         difficulty,
         bpm: features.bpm,
         beatOffset: features.beatOffset,
         duration: features.duration,
         catchZoneDeg: difficulty === 'easy' ? 54 : (difficulty === 'medium' ? 46 : 40),
         approachSec: preset.approachSec,
-        perfectPlusMs: 40,
-        perfectMs: 80,
-        goodMs: 120,
+        perfectMs: 45,
+        greatMs: 85,
+        goodMs: 130,
+        missMs: 170,
         notes
       };
     }
