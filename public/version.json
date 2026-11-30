@@ -1,14 +1,14 @@
 {
-  "version": "1.8.2",
+  "version": "1.9.0",
   "desktop": {
-    "version": "1.8.2",
+    "version": "1.9.0",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "AuraBeat v1.8.2: Rotaeno lebih banyak Garis Otomatis, kurangi Tap, dan pisahkan total section Geser Kanan/Kiri dari garis otomatis."
+    "notes": "AuraBeat v1.9.0: Rombak total mode Laptop ala Beatblock (Block, Hold, Inverse 180°, Side Slam, Mine Hazard, Paddle Recoil, Aura-Core hidup, HP/Shield, Manual Overdrive & Timing Graph)."
   },
   "android": {
-    "versionCode": 15,
-    "versionName": "1.8.2",
+    "versionCode": 16,
+    "versionName": "1.9.0",
     "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
-    "notes": "AuraBeat v1.8.2: Rotaeno lebih banyak Garis Otomatis, kurangi Tap, dan pisahkan total section Geser Kanan/Kiri dari garis otomatis."
+    "notes": "AuraBeat v1.9.0: Rombak total mode Laptop ala Beatblock (Block, Hold, Inverse 180°, Side Slam, Mine Hazard, Paddle Recoil, Aura-Core hidup, HP/Shield, Manual Overdrive & Timing Graph)."
   }
 }

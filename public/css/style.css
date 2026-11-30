@@ -1147,3 +1147,34 @@ body.has-titlebar .desktop-shell {
   0% { transform: scale(1.75) rotate(-8deg); opacity: 0; }
   100% { transform: scale(1) rotate(0deg); opacity: 1; }
 }
+
+.bar-fill.fever.od-ready {
+  background: linear-gradient(90deg, #ffd166, #fde047);
+  box-shadow: 0 0 12px rgba(255, 209, 102, 0.75);
+}
+
+.timing-wrap {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+}
+.timing-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-bottom: 6px;
+  font-family: 'JetBrains Mono', monospace;
+}
+.timing-head b { color: var(--text); }
+.timing-bar {
+  display: flex;
+  height: 7px;
+  border-radius: 99px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+}
+.tb-early { background: #38bdf8; }
+.tb-perf { background: #05d594; }
+.tb-late { background: #fb923c; }

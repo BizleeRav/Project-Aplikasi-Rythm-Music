@@ -112,7 +112,7 @@
         </div>
 
         <div class="controls-hint">
-          Putar <strong>Mouse 360°</strong> untuk menangkap Orb &amp; ikuti Ribbon • <strong>Klik Kiri</strong> pada Beat Emas &amp; Gelombang 360°.
+          Putar <strong>Mouse 360°</strong> tangkis Blok • <strong>Ungu Inverse</strong> tangkap sisi belakang • <strong>Hindari Ranjau Merah!</strong> • <strong>Klik Kiri/Spasi</strong> Gelombang • <strong>Klik Kanan/Shift</strong> Overdrive.
         </div>
 
         <button id="btn-desk-play" class="btn btn-play" disabled>MULAI MAIN</button>
@@ -223,6 +223,7 @@
           <span class="hud-combo-label">COMBO</span>
         </div>
         <div id="hud-overdrive-bar" class="hud-bars hidden">
+          <div class="mini-bar"><span class="bar-label">SHIELD</span><div class="bar-bg"><div id="hud-desk-hp-fill" class="bar-fill hp"></div></div></div>
           <div class="mini-bar"><span class="bar-label">OVERDRIVE</span><div class="bar-bg"><div id="hud-od-fill" class="bar-fill fever"></div></div></div>
         </div>
         <div id="hud-musedash-bars" class="hud-bars hidden">
@@ -270,6 +271,19 @@
         <div class="stat-box perfect"><span>PERFECT</span><strong id="res-perfect">0</strong></div>
         <div class="stat-box good"><span>GOOD</span><strong id="res-good">0</strong></div>
         <div class="stat-box miss"><span>MISS</span><strong id="res-miss">0</strong></div>
+      </div>
+
+      <div id="res-timing-wrap" class="timing-wrap hidden">
+        <div class="timing-head">
+          <span>EARLY <b id="res-early-cnt">0</b></span>
+          <span>PERFECT <b id="res-perf-cnt">0</b> • AVG <b id="res-avg-ms">0ms</b></span>
+          <span>LATE <b id="res-late-cnt">0</b></span>
+        </div>
+        <div class="timing-bar">
+          <div id="res-bar-early" class="tb-early"></div>
+          <div id="res-bar-perf" class="tb-perf"></div>
+          <div id="res-bar-late" class="tb-late"></div>
+        </div>
       </div>
 
       <div class="modal-actions-row">
@@ -348,10 +362,10 @@
           <input id="inp-swap-touch" type="checkbox" />
         </div>
 
-        <div class="setting-row toggle-row mobile-only">
+        <div class="setting-row toggle-row">
           <div>
             <strong>Mode No-Fail (Anti Game Over)</strong>
-            <small>Lagu tetap jalan meski HP habis</small>
+            <small>Lagu tetap jalan meski HP/Shield habis</small>
           </div>
           <input id="inp-nofail" type="checkbox" />
         </div>
@@ -374,9 +388,9 @@
 
         <div class="setting-row desktop-only">
           <div class="setting-info">
-            <strong>Kontrol Laptop (360° Orbital Deflector)</strong>
+            <strong>Kontrol Laptop (Beatblock 360° Orbital)</strong>
           </div>
-          <small class="muted-small">Putar mouse mengelilingi piringan untuk menangkap Orb &amp; Ribbon. Klik Kiri (atau Spasi/Z/X) pada Beat Emas &amp; Gelombang 360°!</small>
+          <small class="muted-small">Mouse 360° tangkis Blok depan &amp; sapu Panah Side • Ungu Inverse masuk dari sisi belakang perisai • Hindari Ranjau Merah • Klik Kiri/Spasi pada Gelombang • Klik Kanan/Shift untuk Overdrive x2!</small>
         </div>
 
         <div class="setting-row mobile-only">
@@ -423,6 +437,7 @@
   <script src="/js/beat-analyzer.js"></script>
   <script src="/js/sound-engine.js"></script>
   <script src="/js/mascot-renderer.js"></script>
+  <script src="/js/orbital-core.js"></script>
   <script src="/js/orbital-engine.js"></script>
   <script src="/js/musedash-engine.js"></script>
   <script src="/js/rotaeno-core.js"></script>

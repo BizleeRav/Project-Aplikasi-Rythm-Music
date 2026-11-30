@@ -1,87 +1,68 @@
 /**
- * AuraBeat 360° Orbital Vinyl Deflector Engine v1.3.0
- * Features:
- *  - 360° Mouse Deflector Arc + Click Crescent Slash
- *  - Aurora Overdrive (Fever x2) with vinyl progress ring & radial starfield warp
- *  - Aim-Lock Sector Glint, Beat Radar Pulses, Micro Beat-Zoom & Screen Shake
- *  - Combo Milestones (25, 50, 100, 150...) & Outer Perimeter Song Progress Arc
+ * AuraBeat Orbital Engine v2 — Authentic Beatblock-Style 360° Paddle Engine
+ * Composes window.OrbitalCore subsystems with:
+ *  - Living "Aura-Core" mascot inside spinning vinyl center (eye-tracking, beat bounce, moods)
+ *  - 360° Physical Shield Paddle with spring recoil, violet back-rim (Inverse) & amber side flanks (Side)
+ *  - Full Beatblock note suite: Block, Hold, Inverse (180° through-center), Side Slam, Mine Hazard, Wave
+ *  - Custom neon orbital reticle, dynamic stage spotlight beams, manual Right-Click/Shift Overdrive & HP bar
  */
 (function (global) {
   'use strict';
 
-  function normalizeAngle(a) {
-    let x = a % (Math.PI * 2);
-    if (x < 0) x += Math.PI * 2;
-    return x;
+  const Core = global.OrbitalCore;
+  if (!Core) {
+    throw new Error('OrbitalCore must be loaded before orbital-engine.js');
   }
 
-  function angleDiff(a, b) {
-    const d = Math.abs(normalizeAngle(a) - normalizeAngle(b));
-    return d > Math.PI ? (Math.PI * 2 - d) : d;
-  }
-
-  function lerpAngle(a, b, t) {
-    let diff = b - a;
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
-    return a + diff * t;
-  }
+  const {
+    OrbitalMath,
+    PaddlePhysics,
+    OrbitalChartEngine,
+    OrbitalJudgmentEngine,
+    OrbitalNoteProcessor,
+    clamp
+  } = Core;
 
   class OrbitalEngine {
     constructor(opts) {
       this.canvas = opts.canvas;
       this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true }) || this.canvas.getContext('2d');
       this.sound = opts.soundEngine;
-      this.chart = opts.chart;
-      this.noteSpeed = opts.noteSpeed || 1.0;
+      this.noFail = Boolean(opts.noFail);
       this.onHudUpdate = opts.onHudUpdate || (() => {});
       this.onFinish = opts.onFinish || (() => {});
       this.onPause = opts.onPause || (() => {});
 
-      this.notes = (this.chart.notes || []).map(n => ({
-        ...n,
-        hit: false,
-        judged: false,
-        tracking: false,
-        lastTickTime: -1,
-        expectedTicks: n.type === 'ribbon' ? Math.max(1, Math.floor((n.endTime - n.time) / 0.115)) : 0,
-        hitTicks: 0
-      }));
+      this.chart = new OrbitalChartEngine(opts.chart, opts.noteSpeed || 1.0);
+      this.paddle = new PaddlePhysics({ paddleArcDeg: this.chart.paddleArcDeg });
+      this.judgment = new OrbitalJudgmentEngine({
+        ...this.chart.windows,
+        noFail: this.noFail
+      });
+      this.processor = new OrbitalNoteProcessor(this.chart);
+      this.notes = this.chart.cloneForRun();
 
-      this.bpm = this.chart.bpm || 120;
-      this.beatOffset = this.chart.beatOffset || 0;
-      this.duration = this.chart.duration || 120;
-      this.paddleArcRad = ((this.chart.paddleArcDeg || 50) * Math.PI) / 180;
-      this.approachSec = (this.chart.approachSec || 1.05) / Math.max(0.75, Math.min(1.5, this.noteSpeed));
-      this.perfectPlusSec = (this.chart.perfectPlusMs || 40) / 1000;
-      this.perfectSec = (this.chart.perfectMs || 55) / 1000;
-      this.goodSec = (this.chart.goodMs || 110) / 1000;
-      this.missSec = Math.max(0.145, this.goodSec + 0.035);
+      this.bpm = this.chart.bpm;
+      this.beatOffset = this.chart.beatOffset;
+      this.duration = this.chart.duration;
+      this.approachSec = this.chart.approachSec;
 
-      this.score = 0;
-      this.combo = 0;
-      this.maxCombo = 0;
-      this.perfect = 0;
-      this.good = 0;
-      this.miss = 0;
-
-      // Aurora Overdrive (Fever x2)
-      this.overdrive = 0;
-      this.overdriveActive = false;
-      this.overdriveTimeLeft = 0;
-      this.lastMilestone = 0;
-
-      this.paddleAngle = -Math.PI * 0.5;
       this.mouseX = 640;
       this.mouseY = 200;
       this.slashFlash = 0;
       this.catchFlash = 0;
       this.screenShake = 0;
       this.vinylRotation = 0;
-      this.lastTimingErrorMs = null;
       this.timingErrorAlpha = 0;
       this.lastBeatIndex = -999;
 
+      // Aura-Core Mascot state
+      this.coreMood = 'idle'; // idle | happy | hurt | overdrive
+      this.coreMoodTimer = 0;
+      this.blinkTimer = 2.6;
+      this.isBlinking = false;
+
+      this.keysDown = new Set();
       this.particles = [];
       this.shockwaves = [];
       this.radarPulses = [];
@@ -107,11 +88,17 @@
       this.dpr = Math.min(2, window.devicePixelRatio || 1);
       this.width = 1280;
       this.height = 720;
+      this.cx = 640;
+      this.cy = 374;
+      this.orbitR = 208;
+      this.vinylR = 112;
+      this.spawnR = 530;
 
       this._onResize = this._resize.bind(this);
       this._onMouseMove = this._handleMouseMove.bind(this);
       this._onMouseDown = this._handleMouseDown.bind(this);
       this._onKeyDown = this._handleKeyDown.bind(this);
+      this._onKeyUp = this._handleKeyUp.bind(this);
       this._onContextMenu = (e) => e.preventDefault();
       this._loop = this._tick.bind(this);
     }
@@ -132,19 +119,32 @@
 
     start() {
       this._resize();
-      this.canvas.style.cursor = 'crosshair';
+      this.notes = this.chart.cloneForRun();
+      this.paddle.reset(-Math.PI * 0.5);
+      this.judgment.reset();
+      this.particles = [];
+      this.shockwaves = [];
+      this.radarPulses = [];
+      this.popups = [];
+      this.milestones = [];
+      this.paddleTrail = [];
+      this.coreMood = 'idle';
+      this.coreMoodTimer = 0;
+      this.canvas.style.cursor = 'none';
 
       window.addEventListener('resize', this._onResize);
       window.addEventListener('mousemove', this._onMouseMove);
       this.canvas.addEventListener('mousedown', this._onMouseDown);
       this.canvas.addEventListener('contextmenu', this._onContextMenu);
       window.addEventListener('keydown', this._onKeyDown);
+      window.addEventListener('keyup', this._onKeyUp);
 
       this.running = true;
       this.paused = false;
       this.finished = false;
       this._lastFrameMs = 0;
       this.sound.startSong(this.sound.currentBuffer, 2.0);
+      this._emitHud();
       this.rafId = requestAnimationFrame(this._loop);
     }
 
@@ -152,6 +152,7 @@
       if (!this.running || this.paused) return;
       this.paused = true;
       this._lastFrameMs = 0;
+      this.keysDown.clear();
       this.canvas.style.cursor = 'default';
       this.sound.pauseSong();
     }
@@ -160,7 +161,7 @@
       if (!this.running || !this.paused) return;
       this.paused = false;
       this._lastFrameMs = 0;
-      this.canvas.style.cursor = 'crosshair';
+      this.canvas.style.cursor = 'none';
       this.sound.resumeSong();
       this.rafId = requestAnimationFrame(this._loop);
     }
@@ -174,6 +175,7 @@
       this.canvas.removeEventListener('mousedown', this._onMouseDown);
       this.canvas.removeEventListener('contextmenu', this._onContextMenu);
       window.removeEventListener('keydown', this._onKeyDown);
+      window.removeEventListener('keyup', this._onKeyUp);
       this.sound.stopSong();
     }
 
@@ -187,8 +189,8 @@
 
       this.cx = this.width * 0.5;
       this.cy = this.height * 0.52;
-      this.orbitR = Math.max(105, Math.min(this.width, this.height) * 0.29);
-      this.vinylR = this.orbitR * 0.54;
+      this.orbitR = Math.max(108, Math.min(this.width, this.height) * 0.295);
+      this.vinylR = this.orbitR * 0.48;
       this.spawnR = this.orbitR * 2.55;
     }
 
@@ -199,8 +201,10 @@
       const dx = this.mouseX - this.cx;
       const dy = this.mouseY - this.cy;
       if (Math.hypot(dx, dy) > 8) {
-        this.paddleAngle = Math.atan2(dy, dx);
-        this.paddleTrail.push({ angle: this.paddleAngle, alpha: 1 });
+        const songTime = this.sound ? this.sound.getSongTime() : 0;
+        const dt = this._lastFrameMs ? clamp((performance.now() - this._lastFrameMs) / 1000, 0.004, 0.04) : (1 / 60);
+        this.paddle.setAngle(Math.atan2(dy, dx), dt, songTime);
+        this.paddleTrail.push({ angle: this.paddle.angle, alpha: 1 });
         if (this.paddleTrail.length > 16) this.paddleTrail.shift();
       }
     }
@@ -208,7 +212,12 @@
     _handleMouseDown(e) {
       if (!this.running || this.paused || this.finished) return;
       this._handleMouseMove(e);
-      this._triggerSlash();
+      if (e.button === 2) {
+        e.preventDefault();
+        this._tryActivateOverdrive();
+        return;
+      }
+      this._triggerAction();
     }
 
     _handleKeyDown(e) {
@@ -219,164 +228,146 @@
         return;
       }
       if (!this.running || this.paused || this.finished) return;
+      this.keysDown.add(e.code);
       if (e.code === 'Space' || e.code === 'KeyZ' || e.code === 'KeyX') {
         e.preventDefault();
-        this._triggerSlash();
+        this._triggerAction();
+      } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+        e.preventDefault();
+        this._tryActivateOverdrive();
       }
     }
 
-    _triggerSlash() {
-      const songTime = this.sound.getSongTime();
-      this.slashFlash = 1.0;
-
-      // 1. Check 360° Bass Wave
-      let waveHit = null;
-      let waveAbs = this.missSec;
-      for (const n of this.notes) {
-        if (n.judged || n.type !== 'wave') continue;
-        const delta = n.time - songTime;
-        if (delta < -this.missSec) continue;
-        if (delta > this.missSec) break;
-        if (Math.abs(delta) < waveAbs) {
-          waveAbs = Math.abs(delta);
-          waveHit = n;
-        }
-      }
-
-      if (waveHit) {
-        waveHit.judged = true;
-        waveHit.hit = true;
-        this.lastTimingErrorMs = Math.round((songTime - waveHit.time) * 1000);
-        this.timingErrorAlpha = 1;
-        this.screenShake = 8;
-
-        const isPerfPlus = waveAbs <= this.perfectPlusSec;
-        const isPerf = waveAbs <= this.perfectSec;
-        const timingTag = (waveHit.time - songTime) > 0 ? 'EARLY' : 'LATE';
-        this.sound.playSfx(isPerf ? 'fever' : 'hitGood');
-        this.shockwaves.push({ r: this.orbitR, maxR: this.spawnR, color: '#ffd166', alpha: 1 });
-        this._spawnRingBurst('#ffd166', 28);
-        if (isPerfPlus) this._registerHit('PERFECT+', 640, this.cx, this.cy - this.orbitR - 22, '#ffd166', '');
-        else if (isPerf) this._registerHit('PERFECT', 600, this.cx, this.cy - this.orbitR - 22, '#05d594', '');
-        else this._registerHit('GOOD', 300, this.cx, this.cy - this.orbitR - 22, '#38bdf8', timingTag);
-        return;
-      }
-
-      // 2. Check Accent Slash ('click') diamond
-      let bestClick = null;
-      let bestAbs = this.missSec;
-      for (const n of this.notes) {
-        if (n.judged || n.type !== 'click') continue;
-        const delta = n.time - songTime;
-        if (delta < -this.missSec) continue;
-        if (delta > this.missSec) break;
-        if (angleDiff(this.paddleAngle, n.angle) <= this.paddleArcRad * 0.72 && Math.abs(delta) < bestAbs) {
-          bestAbs = Math.abs(delta);
-          bestClick = n;
-        }
-      }
-
-      if (!bestClick) {
-        this.sound.playSfx('uiClick', 0.45);
-        return;
-      }
-
-      bestClick.judged = true;
-      bestClick.hit = true;
-      const hx = this.cx + Math.cos(bestClick.angle) * this.orbitR;
-      const hy = this.cy + Math.sin(bestClick.angle) * this.orbitR;
-      this.lastTimingErrorMs = Math.round((songTime - bestClick.time) * 1000);
-      this.timingErrorAlpha = 1;
-      this.screenShake = 4.5;
-      const clickTag = (bestClick.time - songTime) > 0 ? 'EARLY' : 'LATE';
-
-      if (bestAbs <= this.perfectPlusSec) {
-        this.sound.playSfx('hitPerfect');
-        this._registerHit('PERFECT+', 480, hx, hy, '#ffd166', '');
-      } else if (bestAbs <= this.perfectSec) {
-        this.sound.playSfx('hitPerfect');
-        this._registerHit('PERFECT', 450, hx, hy, '#05d594', '');
-      } else if (bestAbs <= this.goodSec) {
-        this.sound.playSfx('hitGood');
-        this._registerHit('GOOD', 220, hx, hy, '#f43f5e', clickTag);
-      } else {
-        this._registerMiss(hx, hy);
-      }
+    _handleKeyUp(e) {
+      this.keysDown.delete(e.code);
     }
 
-    _addOverdrive(amount) {
-      if (this.overdriveActive) return;
-      this.overdrive = Math.min(100, this.overdrive + amount);
-      if (this.overdrive >= 100) {
-        this.overdriveActive = true;
-        this.overdriveTimeLeft = 8.0;
+    _tryActivateOverdrive() {
+      if (this.judgment.activateOverdrive()) {
         this.sound.playSfx('fever');
-        this.screenShake = 6;
+        this.screenShake = 7;
         this.shockwaves.push({ r: this.vinylR, maxR: this.spawnR, color: '#05d594', alpha: 1 });
-        this._spawnRingBurst('#05d594', 24);
+        this._spawnRingBurst('#ffd166', 28);
         this.milestones.push({
           text: 'AURORA OVERDRIVE x2!',
           color: '#ffd166',
           y: this.cy - this.orbitR - 42,
           alpha: 1.5
         });
+        this._emitHud();
       }
     }
 
-    _checkMilestone() {
-      if (this.combo > 0 && this.combo !== this.lastMilestone &&
-          (this.combo === 25 || this.combo === 50 || this.combo % 50 === 0)) {
-        this.lastMilestone = this.combo;
-        const label = this.combo >= 100
-          ? `${this.combo} COMBO • AURORA MASTER!`
-          : `${this.combo} COMBO • IN THE FLOW!`;
-        this.sound.playSfx('spinTick', 0.9);
-        this._spawnRingBurst('#38bdf8', 18);
-        this.milestones.push({
-          text: label,
-          color: '#38bdf8',
-          y: this.cy - this.orbitR - 42,
-          alpha: 1.4
-        });
-      }
-    }
-
-    _registerHit(label, basePts, x, y, color, subTag = '') {
-      this.combo++;
-      if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-      if (label === 'PERFECT' || label === 'PERFECT+') {
-        this.perfect++;
-        this._addOverdrive(4.5);
+    _triggerAction() {
+      const songTime = this.sound.getSongTime();
+      this.slashFlash = 1.0;
+      const events = this.processor.handleActionInput(songTime, this.paddle, this.judgment);
+      if (events.length === 0) {
+        this.sound.playSfx('uiClick', 0.42);
       } else {
-        this.good++;
-        this._addOverdrive(2.2);
+        this._processEvents(events);
       }
-      this.catchFlash = 0.9;
-
-      const overMult = this.overdriveActive ? 2 : 1;
-      const comboMult = 1 + Math.min(1.0, Math.floor(this.combo / 14) * 0.1);
-      this.score += Math.round(basePts * comboMult * overMult);
-
-      const c = color || (label === 'PERFECT+' || this.overdriveActive ? '#ffd166' : (label === 'PERFECT' ? '#05d594' : '#38bdf8'));
-      this.shockwaves.push({ r: this.orbitR, maxR: this.orbitR + 42, color: c, alpha: 0.72 });
-      this._spawnParticles(x, y, c, label.startsWith('PERFECT') ? 14 : 8);
-      this.popups.push({ text: label, sub: subTag, color: c, x, y: y - 16, alpha: 1 });
-      this._checkMilestone();
-      this._emitHud();
     }
 
-    _registerMiss(x, y) {
-      this.combo = 0;
-      this.lastMilestone = 0;
-      this.miss++;
-      this.screenShake = 4;
-      this.popups.push({ text: 'MISS', color: '#f43f5e', x, y: y - 16, alpha: 1 });
-      this._emitHud();
+    _processEvents(events) {
+      if (!events || events.length === 0) return;
+      let dirty = false;
+
+      for (const ev of events) {
+        dirty = true;
+        const hx = this.cx + Math.cos(ev.angle || 0) * this.orbitR;
+        const hy = this.cy + Math.sin(ev.angle || 0) * this.orbitR;
+
+        if (ev.kind === 'hold-tick') {
+          this.sound.playSfx('sliderTick', 0.72);
+          this._spawnParticles(hx, hy, this.judgment.overdriveActive ? '#ffd166' : '#38bdf8', 3);
+          continue;
+        }
+
+        if (ev.kind === 'mine-dodge') {
+          this.popups.push({ text: '+50', sub: '', color: '#94a3b8', x: hx, y: hy - 14, alpha: 0.75 });
+          continue;
+        }
+
+        if (ev.kind === 'mine-hit') {
+          this.sound.playSfx('miss', 0.9);
+          this.coreMood = 'hurt';
+          this.coreMoodTimer = 0.55;
+          this.screenShake = 9;
+          this.shockwaves.push({ r: this.orbitR, maxR: this.orbitR + 95, color: '#f43f5e', alpha: 1 });
+          this._spawnParticles(hx, hy, '#f43f5e', 18);
+          this.popups.push({ text: 'BOOM!', sub: 'KENA RANJAU', color: '#f43f5e', x: hx, y: hy - 18, alpha: 1.2 });
+          continue;
+        }
+
+        if (ev.kind === 'miss') {
+          this.coreMood = 'hurt';
+          this.coreMoodTimer = 0.42;
+          this.screenShake = Math.max(this.screenShake, 4.5);
+          this.popups.push({ text: 'MISS', sub: ev.subTag || '', color: '#f43f5e', x: hx, y: hy - 16, alpha: 1 });
+          continue;
+        }
+
+        // Hit event
+        this.catchFlash = 0.9;
+        this.timingErrorAlpha = 0.95;
+        this.coreMood = 'happy';
+        this.coreMoodTimer = 0.28;
+
+        const isPerfPlus = ev.tier === 'PERFECT+';
+        const isPerf = ev.tier === 'PERFECT' || isPerfPlus;
+        let color = isPerfPlus || this.judgment.overdriveActive ? '#ffd166' : (isPerf ? '#05d594' : '#38bdf8');
+        if (ev.noteType === 'inverse') color = '#c084fc';
+        else if (ev.noteType === 'side') color = '#fb923c';
+
+        if (ev.noteType === 'wave') {
+          this.screenShake = Math.max(this.screenShake, 8);
+          this.sound.playSfx(isPerf ? 'fever' : 'hitGood');
+          this.shockwaves.push({ r: this.orbitR, maxR: this.spawnR, color: '#ffd166', alpha: 1 });
+          this._spawnRingBurst('#ffd166', 28);
+        } else if (ev.noteType === 'inverse' || ev.noteType === 'side') {
+          this.sound.playSfx(isPerf ? 'spinTick' : 'hitGood', 0.85);
+        } else {
+          this.sound.playSfx(isPerf ? 'hitPerfect' : 'hitGood', 0.74);
+        }
+
+        this.shockwaves.push({ r: this.orbitR, maxR: this.orbitR + 42, color, alpha: 0.72 });
+        this._spawnParticles(hx, hy, color, isPerf ? 13 : 8, ev.noteType === 'block' || ev.noteType === 'inverse');
+        this.popups.push({ text: ev.tier, sub: ev.subTag || '', color, x: hx, y: hy - 16, alpha: 1 });
+
+        if (ev.justReadyOd) {
+          this.sound.playSfx('spinTick', 0.95);
+          this.milestones.push({
+            text: 'OVERDRIVE SIAP! (KLIK KANAN / SHIFT)',
+            color: '#ffd166',
+            y: this.cy - this.orbitR - 42,
+            alpha: 1.6
+          });
+        } else if (ev.milestoneLabel) {
+          this.sound.playSfx('spinTick', 0.9);
+          this._spawnRingBurst('#38bdf8', 18);
+          this.milestones.push({
+            text: ev.milestoneLabel,
+            color: '#38bdf8',
+            y: this.cy - this.orbitR - 42,
+            alpha: 1.4
+          });
+        }
+      }
+
+      if (dirty) {
+        this._emitHud();
+        if (this.judgment.failed && !this.finished) {
+          this._finishSong();
+        }
+      }
     }
 
-    _spawnParticles(x, y, color, count) {
-      for (let i = 0; i < count; i++) {
-        const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+    _spawnParticles(x, y, color, count, square = false) {
+      if (this.particles.length >= 90) return;
+      const allow = Math.min(count, 90 - this.particles.length);
+      for (let i = 0; i < allow; i++) {
+        const ang = (Math.PI * 2 * i) / allow + (Math.random() - 0.5) * 0.45;
         const spd = 95 + Math.random() * 210;
         this.particles.push({
           x,
@@ -385,6 +376,7 @@
           vy: Math.sin(ang) * spd,
           r: 2.5 + Math.random() * 3.5,
           color,
+          square,
           alpha: 1
         });
       }
@@ -392,6 +384,7 @@
 
     _spawnRingBurst(color, count) {
       for (let i = 0; i < count; i++) {
+        if (this.particles.length >= 90) break;
         const ang = (Math.PI * 2 * i) / count;
         const x = this.cx + Math.cos(ang) * this.orbitR;
         const y = this.cy + Math.sin(ang) * this.orbitR;
@@ -403,166 +396,110 @@
           vy: Math.sin(ang) * spd,
           r: 3 + Math.random() * 3,
           color,
+          square: true,
           alpha: 1
         });
       }
     }
 
-    _getAccuracy() {
-      const total = this.perfect + this.good + this.miss;
-      if (total === 0) return 100;
-      return Math.round(((this.perfect + this.good * 0.5) / total) * 1000) / 10;
-    }
-
     _emitHud() {
       this._lastHudEmitMs = performance.now();
       this.onHudUpdate({
-        score: this.score,
-        combo: this.combo,
-        maxCombo: this.maxCombo,
-        accuracy: this._getAccuracy(),
-        overdrive: Math.round(this.overdrive),
-        overdriveActive: this.overdriveActive,
-        perfect: this.perfect,
-        good: this.good,
-        miss: this.miss
+        score: this.judgment.score,
+        combo: this.judgment.combo,
+        maxCombo: this.judgment.maxCombo,
+        accuracy: this.judgment.getAccuracy(),
+        hp: Math.round(this.judgment.hp),
+        maxHp: this.judgment.maxHp,
+        overdrive: Math.round(this.judgment.overdrive),
+        overdriveReady: this.judgment.overdriveReady,
+        overdriveActive: this.judgment.overdriveActive,
+        isFullCombo: this.judgment.isFullCombo,
+        perfect: this.judgment.perfect,
+        good: this.judgment.good,
+        miss: this.judgment.miss
       });
     }
 
+    _finishSong() {
+      if (this.finished) return;
+      this.finished = true;
+      this.running = false;
+      this.canvas.style.cursor = 'default';
+      this.sound.stopSong();
+      this.onFinish(this.judgment.getResultSummary());
+    }
+
     _tick(nowMs) {
-      if (!this.running || this.paused) return;
+      if (!this.running || this.paused || this.finished) return;
 
       const ctx = this.ctx;
       const w = this.width;
       const h = this.height;
       const songTime = this.sound.getSongTime();
-      const dt = this._lastFrameMs ? Math.min(0.05, Math.max(0.001, (nowMs - this._lastFrameMs) / 1000)) : (1 / 60);
+      const dt = this._lastFrameMs ? clamp((nowMs - this._lastFrameMs) / 1000, 0.001, 0.05) : (1 / 60);
       this._lastFrameMs = nowMs;
 
-      // Overdrive timer (throttled HUD emit to keep 120-144Hz butter-smooth)
-      if (this.overdriveActive) {
-        this.overdriveTimeLeft -= dt;
-        this.overdrive = Math.max(0, (this.overdriveTimeLeft / 8.0) * 100);
-        if (this.overdriveTimeLeft <= 0) {
-          this.overdriveActive = false;
-          this.overdrive = 0;
-        }
-        if (nowMs - this._lastHudEmitMs > 110) this._emitHud();
+      // Keyboard steering support alongside mouse
+      if (this.keysDown.has('ArrowLeft') || this.keysDown.has('KeyA')) {
+        this.paddle.applyKeyboardSteer(-1, dt, songTime);
+        this.paddleTrail.push({ angle: this.paddle.angle, alpha: 0.9 });
+        if (this.paddleTrail.length > 16) this.paddleTrail.shift();
+      }
+      if (this.keysDown.has('ArrowRight') || this.keysDown.has('KeyD')) {
+        this.paddle.applyKeyboardSteer(1, dt, songTime);
+        this.paddleTrail.push({ angle: this.paddle.angle, alpha: 0.9 });
+        if (this.paddleTrail.length > 16) this.paddleTrail.shift();
       }
 
-      // Quarter-beat radar pulse spawn
+      this.paddle.stepRecoil(dt);
+
+      const odStatus = this.judgment.updateOverdrive(dt);
+      if (odStatus === 'auto-activated') {
+        this.sound.playSfx('fever');
+        this.shockwaves.push({ r: this.vinylR, maxR: this.spawnR, color: '#05d594', alpha: 1 });
+        this._spawnRingBurst('#ffd166', 24);
+        this.milestones.push({ text: 'AURORA OVERDRIVE x2!', color: '#ffd166', y: this.cy - this.orbitR - 42, alpha: 1.5 });
+      }
+      if ((this.judgment.overdriveActive || this.judgment.overdriveReady) && nowMs - this._lastHudEmitMs > 110) {
+        this._emitHud();
+      }
+
+      // Aura-Core blink & mood decay
+      this.blinkTimer -= dt;
+      if (this.blinkTimer <= 0) {
+        if (!this.isBlinking) {
+          this.isBlinking = true;
+          this.blinkTimer = 0.11;
+        } else {
+          this.isBlinking = false;
+          this.blinkTimer = 2.2 + Math.random() * 2.4;
+        }
+      }
+      if (this.coreMoodTimer > 0) {
+        this.coreMoodTimer -= dt;
+        if (this.coreMoodTimer <= 0) this.coreMood = 'idle';
+      }
+
+      // Beat radar pulse
       if (songTime >= 0) {
         const beatIdx = Math.floor(((songTime - this.beatOffset) * this.bpm) / 60);
         if (beatIdx > this.lastBeatIndex) {
           this.lastBeatIndex = beatIdx;
           this.radarPulses.push({
             r: this.vinylR,
-            alpha: this.overdriveActive ? 0.34 : 0.18,
-            color: this.overdriveActive ? '#ffd166' : '#38bdf8'
+            alpha: this.judgment.overdriveActive ? 0.34 : 0.18,
+            color: this.judgment.overdriveActive ? '#ffd166' : '#38bdf8'
           });
         }
       }
 
-      // Judgments
-      for (const n of this.notes) {
-        if (n.judged) continue;
+      const events = this.processor.update(this.notes, songTime, dt, this.paddle, this.judgment);
+      this._processEvents(events);
+      if (this.finished) return;
 
-        if (n.type === 'catch') {
-          // Exact 0ms catch window so hitsounds land dead-on the musical beat
-          if (songTime >= n.time - 0.004 && songTime <= n.time + this.goodSec) {
-            const diff = angleDiff(this.paddleAngle, n.angle);
-            if (diff <= this.paddleArcRad * 0.56) {
-              n.judged = true;
-              n.hit = true;
-              const errSec = songTime - n.time;
-              const isPerfPlus = diff <= this.paddleArcRad * 0.25 && Math.abs(errSec) <= this.perfectPlusSec;
-              const isPerf = diff <= this.paddleArcRad * 0.40 && Math.abs(errSec) <= this.perfectSec;
-              const hx = this.cx + Math.cos(n.angle) * this.orbitR;
-              const hy = this.cy + Math.sin(n.angle) * this.orbitR;
-              const col = isPerfPlus || this.overdriveActive ? '#ffd166' : (n.band === 'low' ? '#05d594' : '#38bdf8');
-              this.lastTimingErrorMs = Math.round(errSec * 1000);
-              this.timingErrorAlpha = 0.9;
-              this.sound.playSfx(isPerf ? 'hitPerfect' : 'hitGood', 0.72);
-              if (isPerfPlus) this._registerHit('PERFECT+', 320, hx, hy, '#ffd166', '');
-              else if (isPerf) this._registerHit('PERFECT', 300, hx, hy, col, '');
-              else this._registerHit('GOOD', 150, hx, hy, '#38bdf8', errSec < 0 ? 'EARLY' : 'LATE');
-              continue;
-            }
-          }
-          if (songTime > n.time + this.goodSec) {
-            n.judged = true;
-            this._registerMiss(this.cx + Math.cos(n.angle) * this.orbitR, this.cy + Math.sin(n.angle) * this.orbitR);
-          }
-          continue;
-        }
-
-        if (n.type === 'ribbon') {
-          if (songTime >= n.time && songTime <= n.endTime) {
-            const prog = Math.max(0, Math.min(1, (songTime - n.time) / Math.max(0.05, n.endTime - n.time)));
-            const curAng = lerpAngle(n.angle, n.endAngle, prog);
-            const aligned = angleDiff(this.paddleAngle, curAng) <= this.paddleArcRad * 0.65;
-            if (aligned) {
-              n.hit = true;
-              if (songTime - n.lastTickTime >= 0.115) {
-                n.lastTickTime = songTime;
-                n.hitTicks++;
-                this.combo++;
-                if (this.combo > this.maxCombo) this.maxCombo = this.combo;
-                this._addOverdrive(1.2);
-                this.score += this.overdriveActive ? 160 : 80;
-                this.sound.playSfx('sliderTick', 0.75);
-                const sx = this.cx + Math.cos(curAng) * this.orbitR;
-                const sy = this.cy + Math.sin(curAng) * this.orbitR;
-                this._spawnParticles(sx, sy, this.overdriveActive ? '#ffd166' : '#38bdf8', 3);
-                this._checkMilestone();
-                this._emitHud();
-              }
-            }
-          } else if (songTime > n.endTime) {
-            n.judged = true;
-            const ex = this.cx + Math.cos(n.endAngle) * this.orbitR;
-            const ey = this.cy + Math.sin(n.endAngle) * this.orbitR;
-            const ratio = n.hitTicks / Math.max(1, n.expectedTicks);
-            if (ratio >= 0.85) {
-              this.sound.playSfx('hitPerfect', 0.8);
-              this._registerHit('PERFECT+', 280, ex, ey, '#ffd166', '');
-            } else if (ratio >= 0.70) {
-              this.sound.playSfx('hitPerfect', 0.8);
-              this._registerHit('PERFECT', 250, ex, ey, '#05d594', '');
-            } else if (ratio >= 0.35) {
-              this.sound.playSfx('hitGood', 0.75);
-              this._registerHit('GOOD', 140, ex, ey, '#38bdf8', '');
-            } else {
-              this._registerMiss(ex, ey);
-            }
-          }
-          continue;
-        }
-
-        if (songTime > n.time + this.missSec) {
-          n.judged = true;
-          const mx = n.type === 'wave' ? this.cx : this.cx + Math.cos(n.angle) * this.orbitR;
-          const my = n.type === 'wave' ? this.cy - this.orbitR : this.cy + Math.sin(n.angle) * this.orbitR;
-          this._registerMiss(mx, my);
-        }
-      }
-
-      if (!this.finished && songTime > this.duration + 1.0) {
-        this.finished = true;
-        this.running = false;
-        this.canvas.style.cursor = 'default';
-        this.sound.stopSong();
-        this.onFinish({
-          mode: 'orbital',
-          score: this.score,
-          maxCombo: this.maxCombo,
-          accuracy: this._getAccuracy(),
-          perfect: this.perfect,
-          good: this.good,
-          miss: this.miss,
-          cleared: true,
-          failed: false
-        });
+      if (songTime > this.duration + 1.0) {
+        this._finishSong();
         return;
       }
 
@@ -571,7 +508,7 @@
       this.screenShake = Math.max(0, this.screenShake - dt * 28);
       this.timingErrorAlpha = Math.max(0, this.timingErrorAlpha - dt * 1.1);
       if (songTime >= 0) {
-        this.vinylRotation += (this.bpm / 60) * dt * (this.overdriveActive ? 0.85 : 0.45);
+        this.vinylRotation += (this.bpm / 60) * dt * (this.judgment.overdriveActive ? 0.85 : 0.45);
       }
 
       const spec = this.sound.getEnergySpectrum();
@@ -591,11 +528,12 @@
       this._renderBackdrop(ctx, w, h, songTime, dt, spec, pulse);
       this._renderOrbitRing(ctx, songTime, pulse);
       this._renderAimLockGlint(ctx, songTime);
-      this._renderVinylCenter(ctx, spec);
+      this._renderAuraCoreCenter(ctx, spec, pulse);
       this._renderIncomingNotes(ctx, songTime);
       this._renderPaddle(ctx, dt);
       this._renderEffects(ctx, dt);
       this._renderTimingMeter(ctx, w, h);
+      this._renderCustomReticle(ctx);
       this._renderLeadIn(ctx, songTime);
 
       ctx.restore();
@@ -608,7 +546,7 @@
 
       if (this.coverImg) {
         ctx.save();
-        ctx.globalAlpha = this.overdriveActive ? 0.22 : 0.16;
+        ctx.globalAlpha = this.judgment.overdriveActive ? 0.22 : 0.15;
         const scale = Math.max(w / this.coverImg.width, h / this.coverImg.height);
         const dw = this.coverImg.width * scale;
         const dh = this.coverImg.height * scale;
@@ -616,14 +554,32 @@
         ctx.restore();
 
         const dark = ctx.createRadialGradient(this.cx, this.cy, this.vinylR, this.cx, this.cy, Math.max(w, h) * 0.65);
-        dark.addColorStop(0, 'rgba(6, 9, 14, 0.42)');
+        dark.addColorStop(0, 'rgba(6, 9, 14, 0.44)');
         dark.addColorStop(1, 'rgba(6, 9, 14, 0.94)');
         ctx.fillStyle = dark;
         ctx.fillRect(-30, -30, w + 60, h + 60);
       }
 
+      // Dynamic Chorus / Overdrive spotlight beams
+      if (this.judgment.overdriveActive || spec.bass > 0.52) {
+        const beamCount = 6;
+        const beamAlpha = this.judgment.overdriveActive ? 0.08 : clamp((spec.bass - 0.50) * 0.14, 0, 0.07);
+        ctx.save();
+        ctx.globalAlpha = beamAlpha;
+        ctx.fillStyle = this.judgment.overdriveActive ? '#ffd166' : '#38bdf8';
+        for (let b = 0; b < beamCount; b++) {
+          const a = songTime * 0.45 + (b * Math.PI * 2) / beamCount;
+          ctx.beginPath();
+          ctx.moveTo(this.cx, this.cy);
+          ctx.arc(this.cx, this.cy, this.spawnR * 1.15, a - 0.08, a + 0.08);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
       const glow = ctx.createRadialGradient(this.cx, this.cy, this.vinylR * 0.45, this.cx, this.cy, this.orbitR * 2.25);
-      if (this.overdriveActive) {
+      if (this.judgment.overdriveActive) {
         glow.addColorStop(0, `rgba(255, 209, 102, ${0.14 + pulse * 0.14 + spec.bass * 0.14})`);
         glow.addColorStop(0.5, `rgba(5, 213, 148, ${0.10 + spec.mid * 0.10})`);
         glow.addColorStop(1, 'rgba(0,0,0,0)');
@@ -635,9 +591,8 @@
       ctx.fillStyle = glow;
       ctx.fillRect(-30, -30, w + 60, h + 60);
 
-      // Radial starfield radiating outward from center vinyl
       const maxStarR = Math.max(w, h) * 0.68;
-      const spdMult = (this.overdriveActive ? 2.4 : 1.0) * (1 + spec.bass * 1.4);
+      const spdMult = (this.judgment.overdriveActive ? 2.4 : 1.0) * (1 + spec.bass * 1.4);
       const starCols = ['#05d594', '#38bdf8', '#ffd166'];
       for (const s of this.stars) {
         s.dist += s.spd * dt * spdMult;
@@ -648,7 +603,7 @@
         const sr = this.vinylR + s.dist * (maxStarR - this.vinylR);
         const sx = this.cx + Math.cos(s.angle) * sr;
         const sy = this.cy + Math.sin(s.angle) * sr;
-        ctx.globalAlpha = Math.min(0.65, s.dist * 0.75) * (this.overdriveActive ? 1.0 : 0.6);
+        ctx.globalAlpha = Math.min(0.65, s.dist * 0.75) * (this.judgment.overdriveActive ? 1.0 : 0.6);
         ctx.fillStyle = starCols[s.hueIdx];
         ctx.beginPath();
         ctx.arc(sx, sy, s.size * (0.6 + s.dist * 0.6), 0, Math.PI * 2);
@@ -656,7 +611,6 @@
       }
       ctx.globalAlpha = 1;
 
-      // Quarter-beat radar pulses
       for (let i = this.radarPulses.length - 1; i >= 0; i--) {
         const rp = this.radarPulses[i];
         rp.r += 240 * dt;
@@ -679,7 +633,6 @@
     _renderOrbitRing(ctx, songTime, pulse) {
       const outerR = this.orbitR * 1.65;
 
-      // Outer perimeter guide + live Song Progress Arc
       ctx.beginPath();
       ctx.arc(this.cx, this.cy, outerR, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
@@ -687,18 +640,17 @@
       ctx.stroke();
 
       if (songTime > 0 && this.duration > 0) {
-        const songProg = Math.max(0, Math.min(1, songTime / this.duration));
+        const songProg = clamp(songTime / this.duration, 0, 1);
         ctx.beginPath();
         ctx.arc(this.cx, this.cy, outerR, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * songProg);
-        ctx.strokeStyle = this.overdriveActive ? 'rgba(255, 209, 102, 0.35)' : 'rgba(5, 213, 148, 0.25)';
+        ctx.strokeStyle = this.judgment.overdriveActive ? 'rgba(255, 209, 102, 0.35)' : 'rgba(5, 213, 148, 0.25)';
         ctx.lineWidth = 2.5;
         ctx.stroke();
       }
 
-      // Main judgment orbit ring
       ctx.beginPath();
       ctx.arc(this.cx, this.cy, this.orbitR + pulse * 3, 0, Math.PI * 2);
-      ctx.strokeStyle = this.overdriveActive
+      ctx.strokeStyle = this.judgment.overdriveActive
         ? `rgba(255, 209, 102, ${0.32 + pulse * 0.22})`
         : `rgba(255, 255, 255, ${0.18 + pulse * 0.16})`;
       ctx.lineWidth = 2.5;
@@ -708,7 +660,7 @@
     _renderAimLockGlint(ctx, songTime) {
       let nextNote = null;
       for (const n of this.notes) {
-        if (n.judged || n.type === 'wave' || n.type === 'ribbon') continue;
+        if (n.judged || n.type === 'wave' || n.type === 'hold' || n.type === 'mine') continue;
         const dt = n.time - songTime;
         if (dt > 0.34) break;
         if (dt >= -0.04) {
@@ -718,32 +670,35 @@
       }
       if (!nextNote) return;
 
-      const aligned = angleDiff(this.paddleAngle, nextNote.angle) <= this.paddleArcRad * 0.58;
+      const targetAng = nextNote.type === 'inverse' ? nextNote.exitAngle : nextNote.angle;
+      const aligned = OrbitalMath.angleDiff(this.paddle.angle, targetAng) <= (this.paddle.widthRad * 0.58);
       if (!aligned) return;
 
       ctx.save();
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, this.orbitR, nextNote.angle - 0.16, nextNote.angle + 0.16);
-      ctx.strokeStyle = nextNote.type === 'click' ? 'rgba(255, 209, 102, 0.65)' : 'rgba(5, 213, 148, 0.55)';
+      ctx.arc(this.cx, this.cy, this.orbitR, targetAng - 0.16, targetAng + 0.16);
+      ctx.strokeStyle = nextNote.type === 'inverse'
+        ? 'rgba(192, 132, 252, 0.72)'
+        : (nextNote.type === 'side' ? 'rgba(251, 146, 60, 0.72)' : 'rgba(5, 213, 148, 0.55)');
       ctx.lineWidth = 18;
       ctx.lineCap = 'round';
       ctx.stroke();
       ctx.restore();
     }
 
-    _renderVinylCenter(ctx, spec) {
+    _renderAuraCoreCenter(ctx, spec, pulse) {
       // 64-bar radial Aurora EQ visualizer
       if (spec.bins) {
         const bars = 64;
         for (let i = 0; i < bars; i++) {
           const ang = (Math.PI * 2 * i) / bars - Math.PI * 0.5;
           const v = (spec.bins[i % spec.bins.length] || 0) / 255;
-          const len = 4 + v * (this.orbitR - this.vinylR) * 0.64;
-          const r0 = this.vinylR + 12;
+          const len = 4 + v * (this.orbitR - this.vinylR) * 0.58;
+          const r0 = this.vinylR + 10;
           const r1 = r0 + len;
-          ctx.strokeStyle = this.overdriveActive
+          ctx.strokeStyle = this.judgment.overdriveActive
             ? (i % 2 === 0 ? 'rgba(255, 209, 102, 0.65)' : 'rgba(5, 213, 148, 0.65)')
-            : (i % 2 === 0 ? 'rgba(5, 213, 148, 0.55)' : 'rgba(56, 189, 248, 0.55)');
+            : (i % 2 === 0 ? 'rgba(5, 213, 148, 0.52)' : 'rgba(56, 189, 248, 0.52)');
           ctx.lineWidth = 2.5;
           ctx.beginPath();
           ctx.moveTo(this.cx + Math.cos(ang) * r0, this.cy + Math.sin(ang) * r0);
@@ -759,72 +714,131 @@
       ctx.lineWidth = 3.5;
       ctx.stroke();
 
-      if (this.overdrive > 0) {
-        const pct = Math.min(1, this.overdrive / 100);
+      if (this.judgment.overdrive > 0) {
+        const pct = clamp(this.judgment.overdrive / 100, 0, 1);
         ctx.beginPath();
         ctx.arc(this.cx, this.cy, this.vinylR + 6, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * pct);
-        ctx.strokeStyle = this.overdriveActive ? '#ffd166' : '#05d594';
+        ctx.strokeStyle = (this.judgment.overdriveActive || this.judgment.overdriveReady) ? '#ffd166' : '#05d594';
         ctx.lineWidth = 4;
         ctx.lineCap = 'round';
         ctx.stroke();
       }
 
-      // Rotating vinyl disc
+      // Rotating vinyl album art + Expressive Beatblock "Aura-Core" character overlay
+      const coreR = this.vinylR * (1 + pulse * 0.055);
       ctx.save();
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, this.vinylR, 0, Math.PI * 2);
+      ctx.arc(this.cx, this.cy, coreR, 0, Math.PI * 2);
       ctx.clip();
 
+      ctx.save();
       ctx.translate(this.cx, this.cy);
       ctx.rotate(this.vinylRotation);
-
       if (this.coverImg) {
-        const s = (this.vinylR * 2) / Math.min(this.coverImg.width, this.coverImg.height);
+        const s = (coreR * 2) / Math.min(this.coverImg.width, this.coverImg.height);
+        ctx.globalAlpha = 0.42;
         ctx.drawImage(this.coverImg, -this.coverImg.width * s * 0.5, -this.coverImg.height * s * 0.5, this.coverImg.width * s, this.coverImg.height * s);
-      } else {
-        const g = ctx.createLinearGradient(-this.vinylR, -this.vinylR, this.vinylR, this.vinylR);
-        g.addColorStop(0, '#0f172a');
-        g.addColorStop(1, '#1e293b');
-        ctx.fillStyle = g;
-        ctx.fillRect(-this.vinylR, -this.vinylR, this.vinylR * 2, this.vinylR * 2);
       }
       ctx.restore();
 
+      const gFace = ctx.createRadialGradient(this.cx, this.cy, coreR * 0.1, this.cx, this.cy, coreR);
+      gFace.addColorStop(0, this.coreMood === 'hurt' ? 'rgba(127, 29, 29, 0.72)' : 'rgba(13, 24, 42, 0.65)');
+      gFace.addColorStop(1, 'rgba(6, 9, 14, 0.88)');
+      ctx.fillStyle = gFace;
+      ctx.fillRect(this.cx - coreR, this.cy - coreR, coreR * 2, coreR * 2);
+      ctx.restore();
+
+      // Core Rim
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, this.vinylR, 0, Math.PI * 2);
-      ctx.strokeStyle = this.overdriveActive ? '#ffd166' : 'rgba(255, 255, 255, 0.3)';
-      ctx.lineWidth = 2.5;
+      ctx.arc(this.cx, this.cy, coreR, 0, Math.PI * 2);
+      ctx.strokeStyle = this.coreMood === 'hurt'
+        ? '#f43f5e'
+        : (this.judgment.overdriveActive ? '#ffd166' : 'rgba(56, 189, 248, 0.65)');
+      ctx.lineWidth = 2.8;
       ctx.stroke();
 
+      // Expressive Beatblock Eyes looking toward paddle angle!
+      const lookX = Math.cos(this.paddle.angle) * (coreR * 0.10);
+      const lookY = Math.sin(this.paddle.angle) * (coreR * 0.08);
+      const ex = this.cx + lookX;
+      const ey = this.cy + lookY;
+      const eyeSpread = coreR * 0.28;
+      const eyeColor = this.coreMood === 'hurt'
+        ? '#fda4af'
+        : (this.judgment.overdriveActive ? '#ffd166' : '#e0f2fe');
+
+      ctx.save();
+      ctx.strokeStyle = eyeColor;
+      ctx.fillStyle = eyeColor;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      if (this.coreMood === 'hurt') {
+        // Shocked > < eyes
+        for (const s of [-1, 1]) {
+          const cxE = ex + s * eyeSpread;
+          ctx.beginPath();
+          ctx.moveTo(cxE - s * 7, ey - 7);
+          ctx.lineTo(cxE + s * 4, ey - 1);
+          ctx.lineTo(cxE - s * 7, ey + 5);
+          ctx.stroke();
+        }
+      } else if (this.isBlinking) {
+        for (const s of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(ex + s * eyeSpread - 7, ey - 2);
+          ctx.lineTo(ex + s * eyeSpread + 7, ey - 2);
+          ctx.stroke();
+        }
+      } else if (this.coreMood === 'happy' || this.judgment.overdriveActive) {
+        // Cheerful ^ ^ eyes
+        for (const s of [-1, 1]) {
+          ctx.beginPath();
+          ctx.arc(ex + s * eyeSpread, ey + 2, 7.5, Math.PI * 1.12, Math.PI * 1.88);
+          ctx.stroke();
+        }
+      } else {
+        // Crisp glowing arcade eyes
+        for (const s of [-1, 1]) {
+          ctx.beginPath();
+          ctx.roundRect(ex + s * eyeSpread - 4.5, ey - 9, 9, 15, 4.5);
+          ctx.fill();
+        }
+      }
+
+      // Subtle small mouth
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, 12, 0, Math.PI * 2);
-      ctx.fillStyle = '#06090e';
-      ctx.fill();
-      ctx.strokeStyle = this.overdriveActive ? '#ffd166' : 'rgba(5, 213, 148, 0.7)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      if (this.coreMood === 'hurt') {
+        ctx.arc(ex, ey + 15, 4.5, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.arc(ex, ey + 11, 5.5, 0.15 * Math.PI, 0.85 * Math.PI);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     _renderIncomingNotes(ctx, songTime) {
+      // 1. Subtle sequence guide thread between upcoming blocks
       const upcoming = [];
       for (const n of this.notes) {
-        if (n.judged || n.type === 'wave') continue;
+        if (n.judged || n.type === 'wave' || n.type === 'mine' || n.type === 'inverse') continue;
         const dt = n.time - songTime;
         if (dt > this.approachSec) break;
         if (dt >= -0.05) upcoming.push(n);
       }
-
       if (upcoming.length >= 2) {
         ctx.save();
         ctx.setLineDash([4, 6]);
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.4;
         for (let i = 0; i < upcoming.length - 1; i++) {
           const a = upcoming[i];
           const b = upcoming[i + 1];
-          const ra = this.orbitR + Math.max(0, (a.time - songTime) / this.approachSec) * (this.spawnR - this.orbitR);
-          const rb = this.orbitR + Math.max(0, (b.time - songTime) / this.approachSec) * (this.spawnR - this.orbitR);
-          const angA = a.type === 'ribbon' ? a.endAngle : a.angle;
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+          const ra = this.orbitR + OrbitalMath.approachCurve(Math.max(0, (a.time - songTime) / this.approachSec)) * (this.spawnR - this.orbitR);
+          const rb = this.orbitR + OrbitalMath.approachCurve(Math.max(0, (b.time - songTime) / this.approachSec)) * (this.spawnR - this.orbitR);
+          const angA = a.type === 'hold' ? a.endAngle : a.angle;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.13)';
           ctx.beginPath();
           ctx.moveTo(this.cx + Math.cos(angA) * ra, this.cy + Math.sin(angA) * ra);
           ctx.lineTo(this.cx + Math.cos(b.angle) * rb, this.cy + Math.sin(b.angle) * rb);
@@ -833,6 +847,7 @@
         ctx.restore();
       }
 
+      // 2. Render each active note in deterministic visual layers
       for (let i = this.notes.length - 1; i >= 0; i--) {
         const n = this.notes[i];
         if (n.judged) continue;
@@ -841,11 +856,11 @@
 
         if (n.type === 'wave') {
           const prog = 1 - Math.max(0, dt / this.approachSec);
-          const r = this.spawnR - prog * (this.spawnR - this.orbitR);
+          const r = this.spawnR - OrbitalMath.approachCurve(1 - prog) * (this.spawnR - this.orbitR);
           ctx.save();
           ctx.globalAlpha = Math.min(1, prog * 2);
           ctx.beginPath();
-          ctx.arc(this.cx, this.cy, r, 0, Math.PI * 2);
+          ctx.arc(this.cx, this.cy, Math.max(this.orbitR * 0.6, r), 0, Math.PI * 2);
           ctx.strokeStyle = '#ffd166';
           ctx.lineWidth = 5;
           ctx.stroke();
@@ -853,73 +868,193 @@
           ctx.font = '800 13px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'center';
           ctx.fillStyle = '#ffd166';
-          ctx.fillText('KLIK GELOMBANG!', this.cx, this.cy - r - 10);
+          ctx.fillText('KLIK / SPASI GELOMBANG!', this.cx, this.cy - Math.max(this.orbitR, r) - 10);
           ctx.restore();
           continue;
         }
 
-        if (n.type === 'ribbon') {
-          this._renderRibbon(ctx, n, songTime);
+        if (n.type === 'hold') {
+          this._renderHold(ctx, n, songTime);
           continue;
         }
 
-        const prog = 1 - (dt / this.approachSec);
-        const r = this.spawnR - prog * (this.spawnR - this.orbitR);
+        const u = dt / this.approachSec;
+
+        if (n.type === 'inverse') {
+          this._renderInverse(ctx, n, u);
+          continue;
+        }
+
+        const curvedU = OrbitalMath.approachCurve(Math.max(-0.08, u));
+        const r = this.orbitR + curvedU * (this.spawnR - this.orbitR);
         const x = this.cx + Math.cos(n.angle) * r;
         const y = this.cy + Math.sin(n.angle) * r;
-        const fade = Math.min(1, Math.max(0.2, prog * 2.4));
+        const fade = clamp((1.05 - u) * 3.0, 0.2, 1);
+
+        if (n.type === 'mine') {
+          this._renderMine(ctx, x, y, n.angle, fade, u, songTime);
+          continue;
+        }
 
         ctx.save();
         ctx.globalAlpha = fade;
 
-        const tailR = r + 28;
-        const tx = this.cx + Math.cos(n.angle) * tailR;
-        const ty = this.cy + Math.sin(n.angle) * tailR;
-        ctx.strokeStyle = n.type === 'click'
-          ? 'rgba(255, 209, 102, 0.55)'
-          : (this.overdriveActive ? 'rgba(255, 209, 102, 0.45)' : (n.band === 'low' ? 'rgba(5, 213, 148, 0.45)' : 'rgba(56, 189, 248, 0.45)'));
-        ctx.lineWidth = n.type === 'click' ? 4.5 : 3;
+        if (n.type === 'side') {
+          // Amber directional chevron + curved flick arrow on orbit ring
+          const arrowR = this.orbitR + 18;
+          const sweepSpan = 0.24 * (n.direction || 1);
+          ctx.strokeStyle = 'rgba(251, 146, 60, 0.65)';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(this.cx, this.cy, arrowR, Math.min(n.angle, n.angle + sweepSpan), Math.max(n.angle, n.angle + sweepSpan));
+          ctx.stroke();
+
+          ctx.translate(x, y);
+          ctx.rotate(n.angle + (n.direction > 0 ? Math.PI * 0.5 : -Math.PI * 0.5));
+          ctx.fillStyle = '#fb923c';
+          ctx.strokeStyle = '#fef3c7';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.moveTo(15, 0);
+          ctx.lineTo(-9, -11);
+          ctx.lineTo(-4, 0);
+          ctx.lineTo(-9, 11);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+          continue;
+        }
+
+        // Standard Beatblock rounded Square Block + radial guide streak
+        const tailR = r + 26;
+        ctx.strokeStyle = this.judgment.overdriveActive
+          ? 'rgba(255, 209, 102, 0.48)'
+          : (n.band === 'low' ? 'rgba(5, 213, 148, 0.42)' : 'rgba(56, 189, 248, 0.42)');
+        ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(tx, ty);
+        ctx.moveTo(this.cx + Math.cos(n.angle) * tailR, this.cy + Math.sin(n.angle) * tailR);
         ctx.lineTo(x, y);
         ctx.stroke();
 
-        if (n.type === 'click') {
-          ctx.translate(x, y);
-          ctx.rotate(n.angle + Math.PI * 0.25);
-          ctx.fillStyle = '#ffd166';
-          ctx.strokeStyle = '#f43f5e';
-          ctx.lineWidth = 3;
-          ctx.beginPath();
-          ctx.roundRect(-14, -14, 28, 28, 5);
-          ctx.fill();
-          ctx.stroke();
+        const col = this.judgment.overdriveActive ? '#ffd166' : (n.band === 'low' ? '#05d594' : '#38bdf8');
+        ctx.translate(x, y);
+        ctx.rotate(n.angle);
+        ctx.fillStyle = col;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.roundRect(-12, -12, 24, 24, 5);
+        ctx.fill();
+        ctx.stroke();
 
-          ctx.rotate(-n.angle - Math.PI * 0.25);
-          ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillStyle = '#ffd166';
-          ctx.fillText('KLIK', 0, -21);
-        } else {
-          const col = this.overdriveActive ? '#ffd166' : (n.band === 'low' ? '#05d594' : '#38bdf8');
-          ctx.beginPath();
-          ctx.arc(x, y, 13.5, 0, Math.PI * 2);
-          ctx.fillStyle = col;
-          ctx.fill();
-          ctx.lineWidth = 3;
-          ctx.strokeStyle = '#ffffff';
-          ctx.stroke();
-        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-4, -4, 8, 8);
         ctx.restore();
       }
     }
 
-    _renderRibbon(ctx, n, songTime) {
+    _renderInverse(ctx, n, u) {
+      // Piece-wise trajectory: +spawnR along n.angle (u=1..0.28) -> through center (0,0) -> +orbitR along exitAngle (u=0.28..0)
+      const fade = clamp((1.05 - u) * 3.0, 0.25, 1);
+      const sx = this.cx + Math.cos(n.angle) * (this.orbitR * 1.35);
+      const sy = this.cy + Math.sin(n.angle) * (this.orbitR * 1.35);
+      const ex = this.cx + Math.cos(n.exitAngle) * this.orbitR;
+      const ey = this.cy + Math.sin(n.exitAngle) * this.orbitR;
+
+      ctx.save();
+      ctx.globalAlpha = fade;
+
+      // Dashed violet through-center guide line
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Target hollow diamond marker on opposite orbit rim
+      ctx.save();
+      ctx.translate(ex, ey);
+      ctx.rotate(n.exitAngle + Math.PI * 0.25);
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.72)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-9, -9, 18, 18);
+      ctx.restore();
+
+      // Moving hollow diamond position
+      let px;
+      let py;
+      if (u >= 0.28) {
+        const t1 = (u - 0.28) / 0.72;
+        const r = t1 * this.spawnR;
+        px = this.cx + Math.cos(n.angle) * r;
+        py = this.cy + Math.sin(n.angle) * r;
+      } else {
+        const t2 = (0.28 - u) / 0.28;
+        const r = t2 * this.orbitR;
+        px = this.cx + Math.cos(n.exitAngle) * r;
+        py = this.cy + Math.sin(n.exitAngle) * r;
+      }
+
+      ctx.translate(px, py);
+      ctx.rotate((u >= 0.28 ? n.angle : n.exitAngle) + Math.PI * 0.25);
+      ctx.fillStyle = '#2e1065';
+      ctx.strokeStyle = '#c084fc';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.roundRect(-13, -13, 26, 26, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = '#f5f3ff';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-5.5, -5.5, 11, 11);
+      ctx.restore();
+    }
+
+    _renderMine(ctx, x, y, angle, fade, u, songTime) {
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.translate(x, y);
+      ctx.rotate(songTime * 4.5 + angle);
+
+      // 8-spike crimson hazard silhouette
+      const outer = 16;
+      const inner = 10;
+      ctx.fillStyle = '#f43f5e';
+      ctx.beginPath();
+      for (let k = 0; k < 16; k++) {
+        const rr = k % 2 === 0 ? outer : inner;
+        const a = (k * Math.PI) / 8;
+        if (k === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+        else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#18080e';
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.rotate(-(songTime * 4.5 + angle));
+      ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#fda4af';
+      ctx.fillText('!', 0, 0.5);
+      ctx.restore();
+    }
+
+    _renderHold(ctx, n, songTime) {
       const steps = 16;
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineWidth = 11;
-      ctx.strokeStyle = n.hit ? 'rgba(5, 213, 148, 0.8)' : 'rgba(56, 189, 248, 0.58)';
+      ctx.strokeStyle = n.hit ? 'rgba(5, 213, 148, 0.85)' : 'rgba(56, 189, 248, 0.62)';
       ctx.beginPath();
 
       for (let s = 0; s <= steps; s++) {
@@ -927,8 +1062,8 @@
         const sampleT = n.time + (n.endTime - n.time) * u;
         if (sampleT < songTime) continue;
         const dt = sampleT - songTime;
-        const r = this.orbitR + Math.max(0, dt / this.approachSec) * (this.spawnR - this.orbitR);
-        const ang = lerpAngle(n.angle, n.endAngle, u);
+        const r = this.orbitR + OrbitalMath.approachCurve(Math.max(0, dt / this.approachSec)) * (this.spawnR - this.orbitR);
+        const ang = OrbitalMath.lerpAngle(n.angle, n.endAngle, u);
         const px = this.cx + Math.cos(ang) * r;
         const py = this.cy + Math.sin(ang) * r;
         if (s === 0 || (n.time + (n.endTime - n.time) * ((s - 1) / steps)) < songTime) {
@@ -940,14 +1075,14 @@
       ctx.stroke();
 
       const headDt = Math.max(0, n.time - songTime);
-      const headR = this.orbitR + (headDt / this.approachSec) * (this.spawnR - this.orbitR);
-      const curProg = songTime <= n.time ? 0 : Math.min(1, (songTime - n.time) / Math.max(0.05, n.endTime - n.time));
-      const headAng = lerpAngle(n.angle, n.endAngle, curProg);
+      const headR = this.orbitR + OrbitalMath.approachCurve(headDt / this.approachSec) * (this.spawnR - this.orbitR);
+      const curProg = songTime <= n.time ? 0 : clamp((songTime - n.time) / Math.max(0.05, n.endTime - n.time), 0, 1);
+      const headAng = OrbitalMath.lerpAngle(n.angle, n.endAngle, curProg);
       const hx = this.cx + Math.cos(headAng) * headR;
       const hy = this.cy + Math.sin(headAng) * headR;
 
       ctx.beginPath();
-      ctx.arc(hx, hy, 12, 0, Math.PI * 2);
+      ctx.arc(hx, hy, 11.5, 0, Math.PI * 2);
       ctx.fillStyle = '#ffffff';
       ctx.fill();
       ctx.strokeStyle = '#38bdf8';
@@ -957,6 +1092,11 @@
     }
 
     _renderPaddle(ctx, dt) {
+      const halfArc = this.paddle.widthRad * 0.5;
+      const startA = this.paddle.angle - halfArc;
+      const endA = this.paddle.angle + halfArc;
+      const renderR = this.orbitR + this.paddle.recoilPos;
+
       for (let i = this.paddleTrail.length - 1; i >= 0; i--) {
         const tr = this.paddleTrail[i];
         tr.alpha -= dt * 5.2;
@@ -965,8 +1105,8 @@
           continue;
         }
         ctx.beginPath();
-        ctx.arc(this.cx, this.cy, this.orbitR, tr.angle - this.paddleArcRad * 0.42, tr.angle + this.paddleArcRad * 0.42);
-        ctx.strokeStyle = this.overdriveActive
+        ctx.arc(this.cx, this.cy, renderR, tr.angle - halfArc * 0.85, tr.angle + halfArc * 0.85);
+        ctx.strokeStyle = this.judgment.overdriveActive
           ? `rgba(255, 209, 102, ${tr.alpha * 0.28})`
           : `rgba(56, 189, 248, ${tr.alpha * 0.24})`;
         ctx.lineWidth = 9;
@@ -974,29 +1114,17 @@
         ctx.stroke();
       }
 
-      const halfArc = this.paddleArcRad * 0.5;
-      const startA = this.paddleAngle - halfArc;
-      const endA = this.paddleAngle + halfArc;
-
       ctx.save();
-      // Subtle radial laser aim-line from vinyl center through deflector arc
+      // Subtle radial aim guide line
       ctx.beginPath();
-      ctx.moveTo(this.cx + Math.cos(this.paddleAngle) * (this.vinylR + 4), this.cy + Math.sin(this.paddleAngle) * (this.vinylR + 4));
-      ctx.lineTo(this.cx + Math.cos(this.paddleAngle) * (this.orbitR - 6), this.cy + Math.sin(this.paddleAngle) * (this.orbitR - 6));
-      ctx.strokeStyle = this.overdriveActive ? 'rgba(255, 209, 102, 0.22)' : 'rgba(56, 189, 248, 0.16)';
+      ctx.moveTo(this.cx + Math.cos(this.paddle.angle) * (this.vinylR + 8), this.cy + Math.sin(this.paddle.angle) * (this.vinylR + 8));
+      ctx.lineTo(this.cx + Math.cos(this.paddle.angle) * (renderR - 8), this.cy + Math.sin(this.paddle.angle) * (renderR - 8));
+      ctx.strokeStyle = this.judgment.overdriveActive ? 'rgba(255, 209, 102, 0.22)' : 'rgba(56, 189, 248, 0.16)';
       ctx.lineWidth = 1.6;
       ctx.stroke();
 
-      ctx.beginPath();
-      ctx.moveTo(this.cx + Math.cos(this.paddleAngle) * (this.orbitR + 8), this.cy + Math.sin(this.paddleAngle) * (this.orbitR + 8));
-      ctx.lineTo(this.mouseX, this.mouseY);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
-      // Glowing Crescent Slash Flare when clicking
       if (this.slashFlash > 0.05) {
-        const flareR = this.orbitR + (1 - this.slashFlash) * 42;
+        const flareR = renderR + (1 - this.slashFlash) * 42;
         ctx.globalAlpha = this.slashFlash;
         ctx.beginPath();
         ctx.arc(this.cx, this.cy, flareR, startA - 0.18, endA + 0.18);
@@ -1007,20 +1135,39 @@
         ctx.globalAlpha = 1;
       }
 
-      // Main Orbital Deflector Arc
+      // 1. Inner Violet Inverse-Catch Back Rim
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, this.orbitR, startA, endA);
+      ctx.arc(this.cx, this.cy, Math.max(20, renderR - 6), startA + 0.04, endA - 0.04);
       ctx.lineCap = 'round';
-      ctx.lineWidth = 11 + this.catchFlash * 5 + this.slashFlash * 6;
-      ctx.strokeStyle = this.slashFlash > 0.15 ? '#ffd166' : (this.overdriveActive ? '#ffd166' : '#05d594');
+      ctx.lineWidth = 4 + this.paddle.backFlare * 4;
+      ctx.strokeStyle = this.paddle.backFlare > 0.1 ? '#e9d5ff' : 'rgba(168, 85, 247, 0.72)';
+      ctx.stroke();
+
+      // 2. Main Front Shield Body
+      ctx.beginPath();
+      ctx.arc(this.cx, this.cy, renderR, startA, endA);
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 11 + this.catchFlash * 4 + this.slashFlash * 5;
+      ctx.strokeStyle = this.slashFlash > 0.15
+        ? '#ffd166'
+        : (this.judgment.overdriveActive ? '#ffd166' : '#05d594');
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, this.orbitR, startA, endA);
+      ctx.arc(this.cx, this.cy, renderR, startA, endA);
       ctx.lineCap = 'round';
       ctx.lineWidth = 4;
       ctx.strokeStyle = '#ffffff';
       ctx.stroke();
+
+      // 3. Amber Side-Edge Flank Tips (Side Note Strike Zones)
+      const tipCol = this.paddle.sideFlare > 0.1 ? '#fef08a' : '#fb923c';
+      for (const edgeAng of [startA, endA]) {
+        ctx.fillStyle = tipCol;
+        ctx.beginPath();
+        ctx.arc(this.cx + Math.cos(edgeAng) * renderR, this.cy + Math.sin(edgeAng) * renderR, 4.8 + this.paddle.sideFlare * 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
 
@@ -1054,11 +1201,15 @@
         }
         ctx.globalAlpha = p.alpha;
         ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
+        if (p.square) {
+          ctx.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+        } else {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
+      ctx.globalAlpha = 1;
 
       for (let i = this.popups.length - 1; i >= 0; i--) {
         const pop = this.popups[i];
@@ -1068,7 +1219,7 @@
           this.popups.splice(i, 1);
           continue;
         }
-        ctx.globalAlpha = pop.alpha;
+        ctx.globalAlpha = clamp(pop.alpha, 0, 1);
         ctx.font = '700 14px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = pop.color;
@@ -1108,16 +1259,47 @@
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(mx - 1, my - 4, 2, 11);
 
-      if (this.lastTimingErrorMs !== null && this.timingErrorAlpha > 0) {
-        const norm = Math.max(-1, Math.min(1, this.lastTimingErrorMs / (this.goodSec * 1000)));
+      if (this.judgment.lastTimingErrorMs !== null && this.timingErrorAlpha > 0) {
+        const norm = clamp(this.judgment.lastTimingErrorMs / this.chart.windows.goodMs, -1, 1);
         const px = mx + norm * (mw * 0.48);
         ctx.globalAlpha = this.timingErrorAlpha;
-        ctx.fillStyle = Math.abs(this.lastTimingErrorMs) <= this.perfectSec * 1000 ? '#05d594' : '#38bdf8';
+        ctx.fillStyle = Math.abs(this.judgment.lastTimingErrorMs) <= this.chart.windows.perfectMs ? '#05d594' : '#38bdf8';
         ctx.beginPath();
         ctx.arc(px, my + 1.5, 4.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.globalAlpha = 1;
       }
+
+      // Live FC & Overdrive Ready pill
+      ctx.save();
+      ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = this.judgment.isFullCombo ? '#ffd166' : 'rgba(148, 163, 184, 0.55)';
+      ctx.fillText(this.judgment.isFullCombo ? '★ FC PACE' : 'ACTIVE', 16, h - 14);
+
+      if (this.judgment.overdriveReady && !this.judgment.overdriveActive) {
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#ffd166';
+        ctx.fillText('OVERDRIVE SIAP! [KLIK KANAN / SHIFT]', w - 16, h - 14);
+      }
+      ctx.restore();
+    }
+
+    _renderCustomReticle(ctx) {
+      ctx.save();
+      ctx.translate(this.mouseX, this.mouseY);
+      const r = 9 + this.slashFlash * 6;
+      ctx.strokeStyle = this.judgment.overdriveActive ? '#ffd166' : '#05d594';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
     }
 
     _renderLeadIn(ctx, songTime) {
@@ -1128,9 +1310,9 @@
       ctx.textAlign = 'center';
       ctx.fillStyle = '#f8fafc';
       ctx.fillText(secLeft > 0 ? String(secLeft) : 'GO!', this.cx, this.cy - this.orbitR - 36);
-      ctx.font = '500 13px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillText('Putar mouse mengelilingi piringan • Klik saat Beat Emas & Gelombang', this.cx, this.cy + this.orbitR + 40);
+      ctx.font = '600 12.5px "Plus Jakarta Sans", sans-serif';
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillText('Blok: Tangkis Depan • Ungu Inverse: Tangkap Sisi Belakang • Ranjau Merah: Hindari! • Oranye Side: Sapu Samping', this.cx, this.cy + this.orbitR + 40);
       ctx.restore();
     }
   }

@@ -180,6 +180,7 @@
     hudScore: document.getElementById('hud-score'),
     hudAcc: document.getElementById('hud-acc'),
     hudOdBar: document.getElementById('hud-overdrive-bar'),
+    hudDeskHpFill: document.getElementById('hud-desk-hp-fill'),
     hudOdFill: document.getElementById('hud-od-fill'),
     hudBars: document.getElementById('hud-musedash-bars'),
     hudHpFill: document.getElementById('hud-hp-fill'),
@@ -638,7 +639,9 @@
     dom.hudScore.textContent = '0000000';
     dom.hudAcc.textContent = '100.0%';
     dom.hudOdBar.classList.toggle('hidden', state.mode !== 'orbital');
+    if (dom.hudDeskHpFill) dom.hudDeskHpFill.style.width = '100%';
     dom.hudOdFill.style.width = '0%';
+    dom.hudOdFill.classList.remove('od-ready');
     dom.hudBars.classList.toggle('hidden', state.mode === 'orbital');
     dom.hudHpFill.style.width = '100%';
     dom.hudFeverFill.style.width = '0%';
@@ -681,7 +684,12 @@
     dom.hudScore.textContent = String(hud.score || 0).padStart(7, '0');
     dom.hudAcc.textContent = `${Number(hud.accuracy || 100).toFixed(1)}%`;
     if (state.mode === 'orbital') {
+      if (dom.hudDeskHpFill) {
+        const deskHpPct = Math.max(0, Math.min(100, ((hud.hp !== undefined ? hud.hp : 250) / (hud.maxHp || 250)) * 100));
+        dom.hudDeskHpFill.style.width = `${deskHpPct}%`;
+      }
       dom.hudOdFill.style.width = `${Math.max(0, Math.min(100, hud.overdrive || 0))}%`;
+      dom.hudOdFill.classList.toggle('od-ready', Boolean(hud.overdriveReady && !hud.overdriveActive));
     } else {
       const hpPct = Math.max(0, Math.min(100, ((hud.hp || 0) / (hud.maxHp || 250)) * 100));
       dom.hudHpFill.style.width = `${hpPct}%`;
@@ -732,7 +740,9 @@
     gradeEl.classList.remove('grade-stamp');
     void gradeEl.offsetWidth;
     gradeEl.classList.add('grade-stamp');
-    document.getElementById('res-status-pill').textContent = res.failed ? 'STAGE FAILED' : 'STAGE CLEAR';
+    document.getElementById('res-status-pill').textContent = res.failed
+      ? 'STAGE FAILED'
+      : (res.isFullCombo ? 'STAGE CLEAR • FULL COMBO!' : 'STAGE CLEAR');
     document.getElementById('res-title').textContent = track.title;
     document.getElementById('res-sub').textContent = `${state.difficulty.toUpperCase()} • ${chart.bpm} BPM`;
     document.getElementById('res-new-best').classList.toggle('hidden', !isNewBest);
@@ -743,6 +753,23 @@
     document.getElementById('res-perfect').textContent = String(res.perfect);
     document.getElementById('res-good').textContent = String(res.good);
     document.getElementById('res-miss').textContent = String(res.miss);
+
+    const timingWrap = document.getElementById('res-timing-wrap');
+    if (timingWrap) {
+      const ts = res.timingStats;
+      if (ts && ts.total > 0) {
+        timingWrap.classList.remove('hidden');
+        document.getElementById('res-early-cnt').textContent = String(ts.earlyCount);
+        document.getElementById('res-perf-cnt').textContent = String(ts.perfectCount);
+        document.getElementById('res-late-cnt').textContent = String(ts.lateCount);
+        document.getElementById('res-avg-ms').textContent = `${ts.avgOffsetMs > 0 ? '+' : ''}${ts.avgOffsetMs}ms`;
+        document.getElementById('res-bar-early').style.width = `${(ts.earlyCount / ts.total) * 100}%`;
+        document.getElementById('res-bar-perf').style.width = `${(ts.perfectCount / ts.total) * 100}%`;
+        document.getElementById('res-bar-late').style.width = `${(ts.lateCount / ts.total) * 100}%`;
+      } else {
+        timingWrap.classList.add('hidden');
+      }
+    }
 
     dom.modalResult.classList.remove('hidden');
   }

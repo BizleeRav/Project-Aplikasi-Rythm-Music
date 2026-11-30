@@ -6,8 +6,8 @@
 (function (global) {
   'use strict';
 
-  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v10';
-  const CACHE_PREFIX = 'aurabeat_chart_v10_';
+  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v11';
+  const CACHE_PREFIX = 'aurabeat_chart_v11_';
   const MAX_CACHED_CHARTS = 40;
 
   const DIFFICULTY_PRESETS = {
@@ -485,8 +485,14 @@
     }
 
     /**
-     * Laptop 360° Orbital Vinyl Deflector Chart Generator
-     * Generates beat-synced Catch Orbs, Spiral Ribbons, Gold Accent Clicks & 360° Bass Waves.
+     * Laptop Authentic Beatblock-Style 360° Orbital Chart Generator (v11)
+     * Generates:
+     *  - 'block'   : Standard 360° beat-synced blocks caught on the front of the shield
+     *  - 'hold'    : Smooth curved radial/angular tracks
+     *  - 'inverse' : Telegraphed 180° reverse diamonds (Medium/Hard, >= 0.46s lead-in)
+     *  - 'side'    : Directional edge-slam chevrons on energetic accents (Medium/Hard)
+     *  - 'mine'    : Fair crimson hazards guaranteed >= 60° away from concurrent/adjacent notes
+     *  - 'wave'    : Climax 360° closing beat rings
      */
     generateOrbitalChart(features, difficulty = 'medium') {
       const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
@@ -494,16 +500,27 @@
       const { energy, fps } = features;
 
       const sortedStrengths = peaks.map(p => p.strength).sort((a, b) => b - a);
-      const clickThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.18) - 1)] || 999;
+      const clickThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.22) - 1)] || 999;
 
       const maxStepRad = (preset.maxAngleStepDeg * Math.PI) / 180;
       const minStepRad = (16 * Math.PI) / 180;
+      const padArcDeg = difficulty === 'easy' ? 64 : (difficulty === 'medium' ? 56 : 48);
+      const mineSafeGapRad = ((difficulty === 'hard' ? 62 : 70) * Math.PI) / 180;
+
       let curAngle = -Math.PI * 0.5;
       let spinDir = 1;
       let prevBand = 'low';
       let lastEndTime = -1;
-      let lastClickTime = -10;
+      let lastSideTime = -10;
+      let lastInverseTime = -10;
+      let lastMineTime = -10;
+      let lastNoteTime = -10;
       const notes = [];
+
+      const angDist = (a, b) => {
+        const d = Math.abs(((a - b) % (Math.PI * 2) + Math.PI * 3) % (Math.PI * 2) - Math.PI);
+        return d;
+      };
 
       for (let i = 0; i < peaks.length; i++) {
         const pk = peaks[i];
@@ -514,7 +531,6 @@
         if (dt > 0.72) {
           spinDir *= -1;
         } else if (difficulty !== 'easy' && band !== prevBand && dt > features.beatPeriod * 0.6) {
-          // Pendulum swing on alternating kick/snare groove
           spinDir *= -1;
         }
         prevBand = band;
@@ -529,8 +545,8 @@
         const nextPk = peaks[i + 1];
         const gapToNext = nextPk ? (nextPk.time - pk.time) : 1.5;
 
-        // Spiral Ribbon on sustained energy
-        if (preset.allowSlider && gapToNext >= 0.54 && pk.energy > 0.032) {
+        // 1. Curved Hold Track on sustained energy
+        if (preset.allowSlider && gapToNext >= 0.56 && pk.energy > 0.032) {
           const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.36 * fps));
           if (energy[checkFrame] >= pk.energy * 0.62) {
             const ribDur = clamp(gapToNext - 0.18, 0.42, 1.25);
@@ -539,10 +555,11 @@
             const endAngle = (curAngle + sweepRad + Math.PI * 4) % (Math.PI * 2);
             curAngle = endAngle;
             lastEndTime = endTime;
+            lastNoteTime = endTime;
 
             notes.push({
               id: notes.length + 1,
-              type: 'ribbon',
+              type: 'hold',
               time: pk.time,
               endTime,
               angle: angleRounded,
@@ -552,29 +569,73 @@
           }
         }
 
-        // Accent Click Diamond on strong peaks in Medium / Hard
-        const minClickGap = difficulty === 'hard' ? 1.0 : 1.65;
-        if (preset.allowClickAccent && pk.strength >= clickThresh && pk.time - lastClickTime >= minClickGap) {
-          lastClickTime = pk.time;
+        // 2. Telegraphed 180-degree Inverse Diamond (Medium / Hard, needs clear lead-in >= 0.48s)
+        const minInvGap = difficulty === 'hard' ? 2.4 : 3.4;
+        if (difficulty !== 'easy' &&
+            pk.time - lastNoteTime >= 0.48 &&
+            gapToNext >= 0.44 &&
+            pk.time - lastInverseTime >= minInvGap &&
+            pk.strength >= clickThresh * 0.85) {
+          lastInverseTime = pk.time;
+          lastNoteTime = pk.time;
+          // Current shield moves naturally to exitSide (curAngle + PI) to catch Inverse from behind
+          const invSourceAngle = angleRounded;
+          curAngle = (invSourceAngle + Math.PI) % (Math.PI * 2);
           notes.push({
             id: notes.length + 1,
-            type: 'click',
+            type: 'inverse',
             time: pk.time,
-            angle: angleRounded
+            angle: invSourceAngle,
+            band
           });
           continue;
         }
 
+        // 3. Directional Side Slam Chevron on strong offbeat/treble accents (Medium / Hard)
+        const minSideGap = difficulty === 'hard' ? 1.35 : 2.1;
+        if (preset.allowClickAccent && pk.strength >= clickThresh && pk.time - lastSideTime >= minSideGap) {
+          lastSideTime = pk.time;
+          lastNoteTime = pk.time;
+          notes.push({
+            id: notes.length + 1,
+            type: 'side',
+            time: pk.time,
+            angle: angleRounded,
+            direction: spinDir
+          });
+          continue;
+        }
+
+        // 4. Standard Beatblock Catch Block
+        lastNoteTime = pk.time;
         notes.push({
           id: notes.length + 1,
-          type: 'catch',
+          type: 'block',
           time: pk.time,
           angle: angleRounded,
           band
         });
+
+        // 5. Fair Crimson Mine Hazard placed safely away (>= 62/70 deg) on Medium / Hard
+        const minMineGap = difficulty === 'hard' ? 1.35 : 2.15;
+        if (difficulty !== 'easy' &&
+            pk.time - lastMineTime >= minMineGap &&
+            gapToNext >= 0.22) {
+          const mineAngle = (curAngle + Math.PI * (spinDir > 0 ? 0.82 : 1.18) + Math.PI * 2) % (Math.PI * 2);
+          const safeFromNeighbors = angDist(mineAngle, curAngle) >= mineSafeGapRad;
+          if (safeFromNeighbors) {
+            lastMineTime = pk.time;
+            notes.push({
+              id: notes.length + 1,
+              type: 'mine',
+              time: pk.time,
+              angle: Math.round(mineAngle * 1000) / 1000
+            });
+          }
+        }
       }
 
-      // 1-2 Climax 360° Bass Waves in Medium / Hard on songs > 30s
+      // 6. Climax 360° Closing Bass Waves on longer songs (> 30s)
       if (preset.allowClimax && features.duration > 30) {
         const maxWaves = difficulty === 'hard' ? 2 : 1;
         let climaxes = this._findClimaxWindows(features, 26, maxWaves, 1.28);
@@ -582,12 +643,11 @@
           climaxes = [{ startTime: features.duration * 0.55 }];
         }
         for (const c of climaxes) {
-          // Snap wave to nearest beat grid
           const stepSec = features.beatPeriod * 0.5;
           const waveTime = Math.round((Math.round((c.startTime - features.beatOffset) / stepSec) * stepSec + features.beatOffset) * 1000) / 1000;
           for (let j = notes.length - 1; j >= 0; j--) {
-            if (Math.abs(notes[j].time - waveTime) <= 0.26 ||
-                (notes[j].endTime && notes[j].time <= waveTime + 0.25 && notes[j].endTime >= waveTime - 0.25)) {
+            if (Math.abs(notes[j].time - waveTime) <= 0.28 ||
+                (notes[j].endTime && notes[j].time <= waveTime + 0.28 && notes[j].endTime >= waveTime - 0.28)) {
               notes.splice(j, 1);
             }
           }
@@ -599,20 +659,57 @@
         }
       }
 
+      // Final Fairness Pass: strip any mine violating safe clearance against nearby notes or hold windows
       notes.sort((a, b) => a.time - b.time);
-      notes.forEach((n, idx) => { n.id = idx + 1; });
+      const minClearRad = (54 * Math.PI) / 180;
+      const fairNotes = [];
+      for (let i = 0; i < notes.length; i++) {
+        const n = notes[i];
+        if (n.type === 'mine') {
+          let unsafe = false;
+          for (let j = 0; j < notes.length; j++) {
+            if (i === j) continue;
+            const other = notes[j];
+            if (other.type === 'mine') continue;
+            if (other.type === 'hold' && n.time >= other.time - 0.22 && n.time <= other.endTime + 0.22) {
+              unsafe = true;
+              break;
+            }
+            if (other.type === 'wave' && Math.abs(n.time - other.time) <= 0.35) {
+              unsafe = true;
+              break;
+            }
+            if (Math.abs(n.time - other.time) <= 0.25) {
+              const targetA = other.type === 'inverse'
+                ? ((other.angle + Math.PI) % (Math.PI * 2))
+                : other.angle;
+              if (angDist(n.angle, targetA) < minClearRad) {
+                unsafe = true;
+                break;
+              }
+            }
+          }
+          if (unsafe) continue;
+        }
+        fairNotes.push(n);
+      }
+
+      fairNotes.forEach((n, idx) => { n.id = idx + 1; });
 
       return {
         mode: 'orbital',
+        version: 11,
         difficulty,
         bpm: features.bpm,
         beatOffset: features.beatOffset,
         duration: features.duration,
-        paddleArcDeg: preset.paddleArcDeg,
+        paddleArcDeg: padArcDeg,
         approachSec: preset.approachSec,
-        perfectMs: preset.perfectMs,
-        goodMs: preset.goodMs,
-        notes
+        perfectPlusMs: 36,
+        perfectMs: 60,
+        goodMs: 112,
+        missMs: 148,
+        notes: fairNotes
       };
     }
 
