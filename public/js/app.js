@@ -45,6 +45,9 @@
     difficulty: 'medium',
     genre: 'anime',
     tracks: [],
+    previousTracks: [],
+    artistView: null,
+    artistHistoryStack: [],
     selectedTrack: null,
     previewingId: null,
     engine: null,
@@ -147,6 +150,8 @@
     localInput: document.getElementById('local-file-input'),
 
     deskTrackList: document.getElementById('desk-track-list'),
+    deskArtistHeader: document.getElementById('desk-artist-header'),
+    deskArtistPagination: document.getElementById('desk-artist-pagination'),
     deskSearchForm: document.getElementById('desk-search-form'),
     deskSearchInput: document.getElementById('desk-search-input'),
     deskSelCover: document.getElementById('desk-sel-cover'),
@@ -158,6 +163,7 @@
     btnDeskPlay: document.getElementById('btn-desk-play'),
 
     mobTrackGrid: document.getElementById('mob-track-grid'),
+    mobArtistHeader: document.getElementById('mob-artist-header'),
     mobSearchForm: document.getElementById('mob-search-form'),
     mobSearchInput: document.getElementById('mob-search-input'),
     mobSelCover: document.getElementById('mob-sel-cover'),
@@ -248,7 +254,7 @@
     const label = best ? `${best.grade} • ${best.score.toLocaleString()}` : 'Belum ada';
     dom.deskSelBest.textContent = `Best: ${label}`;
     if (state.isMobile) {
-      dom.mobSelSub.textContent = `${state.selectedTrack.artist} • ${state.selectedTrack.duration || '0:00'}${best ? ` • Best ${best.grade}` : ''}`;
+      dom.mobSelSub.innerHTML = `${renderArtistLinks(state.selectedTrack.artist)} • ${escapeHtml(state.selectedTrack.duration || '0:00')}${best ? ` • Best ${escapeHtml(best.grade)}` : ''}`;
     }
   }
 
@@ -384,10 +390,222 @@
     document.getElementById('btn-back-lobby').onclick = quitToLobby;
     document.getElementById('btn-close-settings').onclick = closeSettings;
 
+    // Delegated click handler for clickable artist links across Desktop & Mobile
+    document.addEventListener('click', (e) => {
+      const artistEl = e.target.closest('.aura-artist-clickable');
+      if (!artistEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const name = artistEl.dataset.artist;
+      if (name) openArtistDetail(name);
+    });
+
     setupSettingsControls();
   }
 
+  function cleanArtistName(str) {
+    return String(str || '').replace(/\s*-\s*Topic\b/gi, '').replace(/\s+/g, ' ').trim();
+  }
+
+  function renderArtistLinks(artistStr) {
+    const raw = cleanArtistName(artistStr);
+    if (!raw) return 'YouTube Music';
+    if (/^(audio lokal|unknown artist|popular artist|youtube music)$/i.test(raw)) {
+      return escapeHtml(raw);
+    }
+    const parts = raw.split(/(\s*,\s*|\s+&\s+|\s+[Ff]eat\.?\s+|\s+[Ff]t\.?\s+|\s+[Ww]ith\s+|\s+x\s+)/);
+    return parts.map(part => {
+      const trimmed = part.trim();
+      if (!trimmed || /^([,&]|feat\.?|ft\.?|with|x)$/i.test(trimmed)) {
+        return `<span class="artist-sep">${escapeHtml(part)}</span>`;
+      }
+      return `<a href="javascript:void(0)" class="aura-artist-clickable" data-artist="${escapeHtml(trimmed)}" title="Lihat profil ${escapeHtml(trimmed)}">${escapeHtml(trimmed)}</a>`;
+    }).join('');
+  }
+
+  function clearArtistView() {
+    state.artistView = null;
+    state.artistHistoryStack = [];
+    if (dom.deskArtistHeader) {
+      dom.deskArtistHeader.classList.add('hidden');
+      dom.deskArtistHeader.innerHTML = '';
+    }
+    if (dom.deskArtistPagination) {
+      dom.deskArtistPagination.classList.add('hidden');
+      dom.deskArtistPagination.innerHTML = '';
+    }
+    if (dom.mobArtistHeader) {
+      dom.mobArtistHeader.classList.add('hidden');
+      dom.mobArtistHeader.innerHTML = '';
+    }
+  }
+
+  function renderArtistChrome(viewData) {
+    const artist = viewData.artist || { name: viewData.name, subtitle: 'Artis YouTube Music', avatar: '/icons/icon.png' };
+    const totalCount = (viewData.tracks || []).length;
+    const filteredCount = viewData.filteredTracks ? viewData.filteredTracks.length : totalCount;
+    const page = viewData.page || 1;
+    const hasMore = Boolean(viewData.hasMore);
+    const avatarSrc = artist.avatar || '/icons/icon.png';
+
+    if (dom.deskArtistHeader) {
+      dom.deskArtistHeader.classList.remove('hidden');
+      dom.deskArtistHeader.innerHTML = `
+        <div class="artist-header-top">
+          <button type="button" class="artist-btn-back" id="btn-desk-artist-back">← Kembali</button>
+          <div class="artist-filter-wrap">
+            <input type="text" class="artist-filter-input" id="inp-artist-filter" placeholder="Cari di lagu ${escapeHtml(artist.name)}..." value="${escapeHtml(viewData.filteredQuery || '')}" />
+          </div>
+        </div>
+        <div class="artist-hero-row">
+          <img class="artist-hero-avatar" id="desk-artist-avatar" src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(artist.name)}" referrerpolicy="no-referrer" />
+          <div class="artist-hero-meta">
+            <div class="artist-verified-pill">✓ Artis YouTube Music</div>
+            <div class="artist-hero-name-row">
+              <div class="artist-hero-name">${escapeHtml(artist.name)}</div>
+              <span class="artist-count-pill" id="desk-artist-count">${filteredCount} lagu</span>
+            </div>
+            <div class="artist-hero-sub">${escapeHtml(artist.subtitle || 'Katalog Lagu Resmi')}</div>
+          </div>
+        </div>
+      `;
+      const deskAv = document.getElementById('desk-artist-avatar');
+      applyImgFallback(deskAv, { id: '', thumbnail: avatarSrc, fallbackThumbnail: '/icons/icon.png' });
+      document.getElementById('btn-desk-artist-back').onclick = closeArtistDetail;
+      const filterInp = document.getElementById('inp-artist-filter');
+      if (filterInp) {
+        filterInp.oninput = (ev) => filterArtistTracks(ev.target.value);
+      }
+    }
+
+    if (dom.deskArtistPagination) {
+      if (page > 1 || hasMore) {
+        dom.deskArtistPagination.classList.remove('hidden');
+        dom.deskArtistPagination.innerHTML = `
+          <button type="button" class="artist-pagination-btn" id="btn-desk-artist-prev" ${page <= 1 ? 'disabled' : ''}>← Sebelumnya</button>
+          <span class="artist-page-indicator">Halaman ${page}</span>
+          <button type="button" class="artist-pagination-btn" id="btn-desk-artist-next" ${!hasMore ? 'disabled' : ''}>Berikutnya →</button>
+        `;
+        document.getElementById('btn-desk-artist-prev').onclick = () => openArtistDetail(viewData.name, page - 1, true);
+        document.getElementById('btn-desk-artist-next').onclick = () => openArtistDetail(viewData.name, page + 1, true);
+      } else {
+        dom.deskArtistPagination.classList.add('hidden');
+        dom.deskArtistPagination.innerHTML = '';
+      }
+    }
+
+    if (dom.mobArtistHeader) {
+      dom.mobArtistHeader.classList.remove('hidden');
+      dom.mobArtistHeader.innerHTML = `
+        <button type="button" class="artist-btn-back" id="btn-mob-artist-back">←</button>
+        <img class="artist-hero-avatar" id="mob-artist-avatar" src="${escapeHtml(avatarSrc)}" alt="${escapeHtml(artist.name)}" referrerpolicy="no-referrer" />
+        <div class="artist-hero-meta">
+          <div class="artist-hero-name">${escapeHtml(artist.name)}</div>
+          <div class="artist-hero-sub">${filteredCount} lagu • Hal ${page}</div>
+        </div>
+        <div class="artist-compact-actions">
+          ${(page > 1 || hasMore) ? `
+            <button type="button" class="artist-pagination-btn" id="btn-mob-artist-prev" ${page <= 1 ? 'disabled' : ''}>◀</button>
+            <button type="button" class="artist-pagination-btn" id="btn-mob-artist-next" ${!hasMore ? 'disabled' : ''}>▶</button>
+          ` : ''}
+        </div>
+      `;
+      const mobAv = document.getElementById('mob-artist-avatar');
+      applyImgFallback(mobAv, { id: '', thumbnail: avatarSrc, fallbackThumbnail: '/icons/icon.png' });
+      document.getElementById('btn-mob-artist-back').onclick = closeArtistDetail;
+      const btnMobPrev = document.getElementById('btn-mob-artist-prev');
+      const btnMobNext = document.getElementById('btn-mob-artist-next');
+      if (btnMobPrev) btnMobPrev.onclick = () => openArtistDetail(viewData.name, page - 1, true);
+      if (btnMobNext) btnMobNext.onclick = () => openArtistDetail(viewData.name, page + 1, true);
+    }
+  }
+
+  function filterArtistTracks(query) {
+    if (!state.artistView) return;
+    const q = String(query || '').trim().toLowerCase();
+    state.artistView.filteredQuery = query || '';
+    const sourceTracks = state.artistView.tracks || [];
+    const filtered = q
+      ? sourceTracks.filter(t =>
+          (t.title || '').toLowerCase().includes(q) ||
+          (t.artist || '').toLowerCase().includes(q)
+        )
+      : sourceTracks;
+    state.artistView.filteredTracks = filtered;
+    const countEl = document.getElementById('desk-artist-count');
+    if (countEl) countEl.textContent = `${filtered.length} lagu`;
+    renderTracks(filtered);
+  }
+
+  async function openArtistDetail(artistName, page = 1, fromHistory = false) {
+    const cleanName = cleanArtistName(artistName);
+    if (!cleanName) return;
+
+    if (!state.artistView) {
+      state.previousTracks = Array.isArray(state.tracks) ? [...state.tracks] : [];
+      state.artistHistoryStack = [];
+    } else if (!fromHistory && page === 1 && state.artistView.name.toLowerCase() !== cleanName.toLowerCase()) {
+      state.artistHistoryStack.push(state.artistView.name);
+    }
+
+    state.artistView = {
+      name: cleanName,
+      artist: { name: cleanName, subtitle: 'Memuat profil artis...', avatar: '/icons/icon.png' },
+      tracks: [],
+      filteredTracks: [],
+      filteredQuery: '',
+      page,
+      hasMore: false
+    };
+    renderArtistChrome(state.artistView);
+
+    const htmlLoading = `<div class="loading-hint">Memuat profil & lagu ${escapeHtml(cleanName)}...</div>`;
+    if (state.isMobile) dom.mobTrackGrid.innerHTML = htmlLoading;
+    else dom.deskTrackList.innerHTML = htmlLoading;
+
+    try {
+      const res = await fetch(`${getApiBase()}/api/artist/${encodeURIComponent(cleanName)}?page=${page}&limit=20`);
+      const data = await res.json();
+      if (!data.success) throw new Error(data.error || 'Gagal memuat profil artis');
+
+      const artist = data.artist || { name: cleanName, subtitle: 'Artis YouTube Music', avatar: '/icons/icon.png' };
+      const tracks = data.tracks || [];
+      state.artistView = {
+        name: artist.name || cleanName,
+        artist,
+        tracks,
+        filteredTracks: tracks,
+        filteredQuery: '',
+        page: data.page || page,
+        hasMore: Boolean(data.hasMore)
+      };
+
+      renderArtistChrome(state.artistView);
+      renderTracks(tracks);
+    } catch (err) {
+      const errHtml = `<div class="loading-hint">Gagal memuat artis: ${escapeHtml(err.message)}</div>`;
+      if (state.isMobile) dom.mobTrackGrid.innerHTML = errHtml;
+      else dom.deskTrackList.innerHTML = errHtml;
+    }
+  }
+
+  function closeArtistDetail() {
+    if (state.artistHistoryStack && state.artistHistoryStack.length > 0) {
+      const prevArtist = state.artistHistoryStack.pop();
+      openArtistDetail(prevArtist, 1, true);
+      return;
+    }
+    const prevTracks = Array.isArray(state.previousTracks) ? [...state.previousTracks] : [];
+    clearArtistView();
+    if (prevTracks.length > 0) {
+      renderTracks(prevTracks);
+    } else {
+      loadTrending(state.genre);
+    }
+  }
+
   async function loadTrending(genre) {
+    clearArtistView();
     const htmlLoading = '<div class="loading-hint">Mengambil lagu dari YouTube Music...</div>';
     if (state.isMobile) dom.mobTrackGrid.innerHTML = htmlLoading;
     else dom.deskTrackList.innerHTML = htmlLoading;
@@ -405,6 +623,7 @@
   }
 
   async function searchTracks(query) {
+    clearArtistView();
     const htmlLoading = '<div class="loading-hint">Mencari di YouTube Music...</div>';
     if (state.isMobile) dom.mobTrackGrid.innerHTML = htmlLoading;
     else dom.deskTrackList.innerHTML = htmlLoading;
@@ -477,7 +696,7 @@
           </div>
           <div class="mob-tile-meta">
             <div class="mob-tile-title">${escapeHtml(track.title)}</div>
-            <div class="mob-tile-artist">${escapeHtml(track.artist)}</div>
+            <div class="mob-tile-artist">${renderArtistLinks(track.artist)}</div>
           </div>
           ${best ? `<span class="mob-tile-grade">${best.grade}</span>` : ''}
         `;
@@ -508,7 +727,7 @@
         <img class="track-thumb" src="${track.thumbnail}" alt="" loading="lazy" referrerpolicy="no-referrer" />
         <div class="track-info">
           <div class="track-title">${escapeHtml(track.title)}</div>
-          <div class="track-artist">${escapeHtml(track.artist)}</div>
+          <div class="track-artist">${renderArtistLinks(track.artist)}</div>
         </div>
         <div class="track-right-meta">
           ${best ? `<span class="grade-pill">${best.grade}</span>` : ''}
@@ -550,7 +769,7 @@
       applyImgFallback(dom.deskSelCover, track);
       dom.deskSelCover.src = cover;
       dom.deskSelTitle.textContent = track.title;
-      dom.deskSelArtist.textContent = track.artist;
+      dom.deskSelArtist.innerHTML = renderArtistLinks(track.artist);
       dom.deskSelDuration.textContent = track.duration || '0:00';
       dom.btnDeskPlay.disabled = false;
     }

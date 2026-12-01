@@ -1,14 +1,14 @@
 {
-  "version": "2.0.1",
+  "version": "2.0.2",
   "desktop": {
-    "version": "2.0.1",
+    "version": "2.0.2",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "Perbaikan cover lagu anti-429 & progres auto-updater desktop lebih cepat"
+    "notes": "Fitur profil artis bisa diklik (seperti AuraSound) untuk Desktop & Mobile"
   },
   "android": {
-    "versionCode": 18,
-    "versionName": "2.0.1",
+    "versionCode": 19,
+    "versionName": "2.0.2",
     "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
-    "notes": "Perbaikan cover lagu anti-429 & progres auto-updater desktop lebih cepat"
+    "notes": "Fitur profil artis bisa diklik (seperti AuraSound) untuk Desktop & Mobile"
   }
 }

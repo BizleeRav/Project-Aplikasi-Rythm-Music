@@ -82,9 +82,13 @@
         <button type="submit" class="btn btn-primary btn-sm">Cari</button>
       </form>
 
+      <div id="desk-artist-header" class="artist-header-panel hidden"></div>
+
       <div id="desk-track-list" class="desk-track-list">
         <div class="loading-hint">Memuat lagu YouTube Music...</div>
       </div>
+
+      <div id="desk-artist-pagination" class="artist-pagination-bar hidden"></div>
     </section>
 
     <aside class="desk-stage">
@@ -155,8 +159,11 @@
     </div>
 
     <section class="mob-workspace">
-      <div id="mob-track-grid" class="mob-track-grid">
-        <div class="loading-hint">Memuat lagu YouTube Music...</div>
+      <div class="mob-list-col">
+        <div id="mob-artist-header" class="artist-header-panel artist-header-compact hidden"></div>
+        <div id="mob-track-grid" class="mob-track-grid">
+          <div class="loading-hint">Memuat lagu YouTube Music...</div>
+        </div>
       </div>
 
       <aside class="mob-stage-panel">

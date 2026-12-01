@@ -476,6 +476,217 @@ app.get('/api/trending', async (req, res) => {
   }
 });
 
+// ---- Artist Official Catalog & Profile Endpoint (Ported from AuraSound) ----
+const artistCatalogCache = new Map(); // normName -> { data, timestamp }
+const ARTIST_CATALOG_TTL_MS = 15 * 60 * 1000;
+
+function parseDurationText(str) {
+  if (typeof str === 'number' && Number.isFinite(str)) return Math.max(0, Math.floor(str));
+  const parts = String(str || '').trim().split(':').map(n => parseInt(n, 10));
+  if (parts.some(n => !Number.isFinite(n))) return 0;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+function pickBestThumbnail(thumbnails, fallback) {
+  if (!Array.isArray(thumbnails) || thumbnails.length === 0) return fallback;
+  const best = thumbnails.reduce(
+    (acc, cur) => ((cur?.width || 0) >= (acc?.width || 0) ? cur : acc),
+    thumbnails[0]
+  );
+  const rawUrl = best?.url || '';
+  if (!rawUrl) return fallback;
+  if (rawUrl.includes('googleusercontent.com')) return rawUrl;
+  if (rawUrl.includes('ytimg.com')) {
+    return rawUrl.replace(/\/vi\/([^/]+)\/(?:hqdefault|mqdefault|sddefault|maxresdefault)\.jpg.*/i, '/vi_webp/$1/mqdefault.webp');
+  }
+  return rawUrl;
+}
+
+function isStrictArtistMatch(targetArtist, trackArtist, trackTitle = '') {
+  if (!targetArtist) return false;
+  const targetKeywords = targetArtist.toLowerCase().split(/\s+/).filter(w => w.length >= 2);
+  const art = (trackArtist || '').toLowerCase();
+  const tit = (trackTitle || '').toLowerCase();
+  if (targetKeywords.length === 0) {
+    return art.includes(targetArtist.toLowerCase());
+  }
+  const matchesArtist = targetKeywords.some(kw => art.includes(kw));
+  const matchesTitleFeat = /feat|ft\.|with|x\s/i.test(tit) && targetKeywords.some(kw => tit.includes(kw));
+  return matchesArtist || matchesTitleFeat;
+}
+
+async function fetchArtistOfficialCatalog(rawArtistName) {
+  const artistName = String(rawArtistName || '').replace(/\s*-\s*Topic$/i, '').trim();
+  if (!artistName) {
+    return {
+      artistInfo: { name: '', subtitle: '', avatar: '/icons/icon.png', banner: '' },
+      allOfficialTracks: [],
+      hasOfficialPlaylist: false
+    };
+  }
+
+  const cacheKey = normalizeForCompare(artistName) || artistName.toLowerCase();
+  const cached = artistCatalogCache.get(cacheKey);
+  if (cached && (Date.now() - cached.timestamp < ARTIST_CATALOG_TTL_MS)) {
+    return cached.data;
+  }
+
+  const yt = await getInnertube();
+  const artistInfo = {
+    name: artistName,
+    subtitle: 'Artis YouTube Music',
+    avatar: '/icons/icon.png',
+    banner: ''
+  };
+
+  let allOfficialTracks = [];
+  let hasOfficialPlaylist = false;
+
+  if (yt && yt.music) {
+    try {
+      const searchRes = await yt.music.search(artistName);
+      const card = searchRes.contents?.find(c => c.type === 'MusicCardShelf');
+      if (card) {
+        if (card.title?.text) artistInfo.name = card.title.text;
+        if (card.subtitle?.text) artistInfo.subtitle = card.subtitle.text;
+        const avatarUrl = pickBestThumbnail(card.thumbnail?.contents, '');
+        if (avatarUrl) {
+          artistInfo.avatar = avatarUrl;
+          artistInfo.banner = avatarUrl;
+        }
+
+        const artistBrowseId = card.title?.endpoint?.payload?.browseId || card.on_tap?.payload?.browseId;
+        if (artistBrowseId) {
+          try {
+            const artistChannel = await yt.music.getArtist(artistBrowseId);
+            const topSongsShelf = artistChannel.sections?.find(sec =>
+              sec.type === 'MusicShelf' || /top songs|songs|lagu/i.test(sec.title?.text || sec.header?.title?.text || '')
+            );
+
+            const playlistBrowseId = topSongsShelf?.endpoint?.payload?.browseId;
+            if (playlistBrowseId) {
+              const pl = await yt.music.getPlaylist(playlistBrowseId);
+              if (pl && Array.isArray(pl.items) && pl.items.length > 0) {
+                hasOfficialPlaylist = true;
+                allOfficialTracks = pl.items.map(item => {
+                  const id = item.id;
+                  if (!id) return null;
+                  const fallbackThumbnail = `https://i.ytimg.com/vi_webp/${id}/mqdefault.webp`;
+                  const itemThumbs = item.thumbnails || item.thumbnail?.contents || [];
+                  const thumbnail = pickBestThumbnail(itemThumbs, artistInfo.avatar !== '/icons/icon.png' ? artistInfo.avatar : fallbackThumbnail);
+                  const itemArtist = Array.isArray(item.artists)
+                    ? item.artists.map(a => a.name).join(', ')
+                    : (typeof item.author === 'string' ? item.author : artistInfo.name);
+                  const durationStr = typeof item.duration === 'string' ? item.duration : (item.duration?.text || '3:30');
+                  const seconds = Number(item.duration?.seconds) || parseDurationText(durationStr);
+                  if (seconds > 0 && (seconds < 30 || seconds > 600)) return null;
+
+                  return {
+                    id,
+                    title: item.title || 'Unknown Title',
+                    artist: itemArtist || artistInfo.name,
+                    duration: durationStr,
+                    seconds,
+                    thumbnail,
+                    fallbackThumbnail,
+                    isOfficial: true,
+                    tag: 'YT MUSIC',
+                    source: 'ytmusic'
+                  };
+                }).filter(Boolean);
+              }
+            }
+          } catch (chanErr) {
+            console.warn('[Artist] Official playlist fetch warning:', chanErr.message);
+          }
+        }
+      }
+    } catch (metaErr) {
+      console.warn('[Artist] Metadata fetch warning:', metaErr.message);
+    }
+  }
+
+  const data = { artistInfo, allOfficialTracks, hasOfficialPlaylist };
+  if (allOfficialTracks.length > 0) {
+    artistCatalogCache.set(cacheKey, { data, timestamp: Date.now() });
+    if (artistCatalogCache.size > 100) {
+      artistCatalogCache.delete(artistCatalogCache.keys().next().value);
+    }
+  }
+  return data;
+}
+
+app.get('/api/artist/:name', async (req, res) => {
+  const rawArtistName = String(req.params.name || '').trim();
+  if (!rawArtistName) {
+    return res.status(400).json({ success: false, error: 'Artist name required' });
+  }
+
+  const artistName = rawArtistName.replace(/\s*-\s*Topic$/i, '').trim();
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.max(10, Math.min(50, parseInt(req.query.limit, 10) || 20));
+
+  try {
+    const { artistInfo, allOfficialTracks, hasOfficialPlaylist } = await fetchArtistOfficialCatalog(artistName);
+
+    let paginatedTracks = [];
+    let hasMore = false;
+
+    if (hasOfficialPlaylist && allOfficialTracks.length > 0) {
+      const matched = allOfficialTracks.filter(t => isStrictArtistMatch(artistInfo.name, t.artist, t.title));
+      const pool = matched.length > 0 ? matched : allOfficialTracks;
+      const startIdx = (page - 1) * limit;
+      paginatedTracks = pool.slice(startIdx, startIdx + limit);
+      hasMore = pool.length > startIdx + limit;
+    } else {
+      let rawTracks = await searchYouTubeMusicSongs(artistName, 40);
+      if (!rawTracks || rawTracks.length === 0) {
+        const ytRes = await ytSearch(`${artistName} official audio`);
+        rawTracks = (ytRes.videos || [])
+          .filter(v => v.videoId && v.seconds >= 30 && v.seconds <= 600)
+          .slice(0, 30)
+          .map(v => ({
+            id: v.videoId,
+            title: v.title,
+            artist: v.author?.name || artistInfo.name,
+            duration: v.timestamp || formatDuration(v.seconds),
+            seconds: v.seconds || 0,
+            thumbnail: `https://i.ytimg.com/vi_webp/${v.videoId}/mqdefault.webp`,
+            fallbackThumbnail: `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
+            isOfficial: /topic|official/i.test(`${v.author?.name || ''} ${v.title || ''}`),
+            tag: 'YOUTUBE',
+            source: 'yt'
+          }));
+      }
+
+      const matched = (rawTracks || []).filter(t => isStrictArtistMatch(artistInfo.name, t.artist, t.title));
+      const pool = matched.length > 0 ? matched : (rawTracks || []);
+      const startIdx = (page - 1) * limit;
+      paginatedTracks = pool.slice(startIdx, startIdx + limit);
+      hasMore = pool.length > startIdx + limit;
+    }
+
+    if ((!artistInfo.avatar || artistInfo.avatar === '/icons/icon.png') && paginatedTracks.length > 0) {
+      artistInfo.avatar = paginatedTracks[0].thumbnail;
+      artistInfo.banner = paginatedTracks[0].thumbnail;
+    }
+
+    return res.json({
+      success: true,
+      artist: artistInfo,
+      tracks: paginatedTracks,
+      page,
+      limit,
+      hasMore
+    });
+  } catch (err) {
+    console.error('[Artist] error:', err.message);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // ---- Direct Audio Streaming Endpoint ----
 const streamUrlCache = new Map(); // videoId -> { format, mimeType, contentLength, expiresAt }
 
