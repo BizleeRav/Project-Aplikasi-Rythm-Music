@@ -78,6 +78,7 @@
       this.coverImg = null;
       if (opts.coverUrl) {
         const img = new Image();
+        img.referrerPolicy = 'no-referrer';
         img.crossOrigin = 'anonymous';
         img.onload = () => { this.coverImg = img; };
         img.src = opts.coverUrl;

@@ -183,11 +183,17 @@ async function searchYouTubeMusicSongs(query, limit = 24) {
       const artist = s.artists?.map(a => a.name).join(', ') || 'Unknown Artist';
       const duration = s.duration?.text || formatDuration(seconds);
 
-      let thumbnail = `https://i.ytimg.com/vi_webp/${id}/mqdefault.webp`;
+      const fallbackThumbnail = `https://i.ytimg.com/vi_webp/${id}/mqdefault.webp`;
+      let thumbnail = fallbackThumbnail;
       if (s.thumbnails && s.thumbnails.length > 0) {
-        const rawUrl = s.thumbnails[0].url || '';
+        const bestThumb = s.thumbnails.reduce(
+          (best, cur) => ((cur?.width || 0) >= (best?.width || 0) ? cur : best),
+          s.thumbnails[0]
+        );
+        const rawUrl = bestThumb?.url || '';
         if (rawUrl.includes('googleusercontent.com')) {
-          thumbnail = rawUrl.replace(/=w\d+-h\d+[^"]*/, '=w256-h256-l85-rw');
+          // Keep YouTube Music's pre-cached thumbnail parameters intact to avoid Google CDN 429 rate-limits.
+          thumbnail = rawUrl;
         } else if (rawUrl) {
           thumbnail = rawUrl.includes('ytimg.com')
             ? rawUrl.replace(/\/vi\/([^/]+)\/(?:hqdefault|mqdefault|sddefault|maxresdefault)\.jpg.*/i, '/vi_webp/$1/mqdefault.webp')
@@ -203,6 +209,7 @@ async function searchYouTubeMusicSongs(query, limit = 24) {
         duration,
         seconds,
         thumbnail,
+        fallbackThumbnail,
         isOfficial: true,
         tag: 'YT MUSIC',
         source: 'ytmusic'
@@ -399,6 +406,7 @@ app.get('/api/search', async (req, res) => {
           duration: v.timestamp || formatDuration(v.seconds),
           seconds: v.seconds || 0,
           thumbnail: `https://i.ytimg.com/vi_webp/${v.videoId}/mqdefault.webp`,
+          fallbackThumbnail: `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
           isOfficial: /topic|official/i.test(`${v.author?.name || ''} ${v.title || ''}`),
           tag: 'YOUTUBE',
           source: 'yt'
@@ -453,6 +461,7 @@ app.get('/api/trending', async (req, res) => {
           duration: v.timestamp || formatDuration(v.seconds),
           seconds: v.seconds || 0,
           thumbnail: `https://i.ytimg.com/vi_webp/${v.videoId}/mqdefault.webp`,
+          fallbackThumbnail: `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
           isOfficial: true,
           tag: 'YT',
           source: 'yt'

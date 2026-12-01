@@ -421,6 +421,39 @@
     }
   }
 
+  function applyImgFallback(imgEl, track) {
+    if (!imgEl) return;
+    imgEl.referrerPolicy = 'no-referrer';
+    if (!track || track.isLocal) {
+      imgEl.onerror = null;
+      return;
+    }
+    const primary = track.thumbnail || '';
+    const candidates = [
+      track.fallbackThumbnail,
+      track.id ? `https://i.ytimg.com/vi_webp/${track.id}/mqdefault.webp` : null,
+      track.id ? `https://i.ytimg.com/vi/${track.id}/hqdefault.jpg` : null,
+      '/icons/icon.png'
+    ];
+    const queue = [];
+    for (const url of candidates) {
+      if (url && url !== primary && !queue.includes(url)) {
+        queue.push(url);
+      }
+    }
+    let idx = 0;
+    imgEl.onerror = () => {
+      while (idx < queue.length) {
+        const nextUrl = queue[idx++];
+        if (nextUrl && imgEl.getAttribute('src') !== nextUrl) {
+          imgEl.src = nextUrl;
+          return;
+        }
+      }
+      imgEl.onerror = null;
+    };
+  }
+
   function renderTracks(tracks) {
     state.tracks = tracks;
     if (!tracks.length) {
@@ -439,7 +472,7 @@
         if (state.selectedTrack && state.selectedTrack.id === track.id) card.classList.add('selected');
         card.innerHTML = `
           <div class="mob-tile-thumb-wrap">
-            <img src="${track.thumbnail}" alt="" loading="lazy" />
+            <img src="${track.thumbnail}" alt="" loading="lazy" referrerpolicy="no-referrer" />
             <span class="mob-tile-dur">${escapeHtml(track.duration || '0:00')}</span>
           </div>
           <div class="mob-tile-meta">
@@ -448,6 +481,7 @@
           </div>
           ${best ? `<span class="mob-tile-grade">${best.grade}</span>` : ''}
         `;
+        applyImgFallback(card.querySelector('img'), track);
         card.onclick = () => {
           document.querySelectorAll('.mob-song-tile').forEach(c => c.classList.remove('selected'));
           card.classList.add('selected');
@@ -471,7 +505,7 @@
       row.className = 'track-row';
       if (state.selectedTrack && state.selectedTrack.id === track.id) row.classList.add('selected');
       row.innerHTML = `
-        <img class="track-thumb" src="${track.thumbnail}" alt="" loading="lazy" />
+        <img class="track-thumb" src="${track.thumbnail}" alt="" loading="lazy" referrerpolicy="no-referrer" />
         <div class="track-info">
           <div class="track-title">${escapeHtml(track.title)}</div>
           <div class="track-artist">${escapeHtml(track.artist)}</div>
@@ -481,6 +515,7 @@
           <span>${escapeHtml(track.duration || '0:00')}</span>
         </div>
       `;
+      applyImgFallback(row.querySelector('.track-thumb'), track);
       row.onclick = () => {
         document.querySelectorAll('.track-row').forEach(r => r.classList.remove('selected'));
         row.classList.add('selected');
@@ -505,10 +540,14 @@
     if (dom.ambientBg) dom.ambientBg.style.backgroundImage = `url("${cover}")`;
 
     if (state.isMobile) {
-      if (dom.mobSelCover) dom.mobSelCover.src = cover;
+      if (dom.mobSelCover) {
+        applyImgFallback(dom.mobSelCover, track);
+        dom.mobSelCover.src = cover;
+      }
       dom.mobSelTitle.textContent = track.title;
       dom.btnMobPlay.disabled = false;
     } else {
+      applyImgFallback(dom.deskSelCover, track);
       dom.deskSelCover.src = cover;
       dom.deskSelTitle.textContent = track.title;
       dom.deskSelArtist.textContent = track.artist;
@@ -567,6 +606,7 @@
     }
 
     dom.overlayAnalyzing.classList.remove('hidden');
+    applyImgFallback(dom.anaCover, track);
     dom.anaCover.src = track.thumbnail || '/icons/icon.png';
     dom.anaTitle.textContent = track.title;
     dom.anaStatus.textContent = 'Mengambil audio stream YouTube Music...';
@@ -939,6 +979,16 @@
   const GITHUB_RELEASE_APK_URL = 'https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk';
   let pendingAndroidApkUrl = null;
   let desktopUpdateReady = false;
+  let checkingDesktopUpdate = false;
+
+  function formatBytesMB(bytes) {
+    return (Math.max(0, Number(bytes) || 0) / (1024 * 1024)).toFixed(1);
+  }
+
+  function hideUpdateBanner() {
+    const banner = document.getElementById('update-banner');
+    if (banner) banner.classList.add('hidden');
+  }
 
   function showUpdateBanner({ title, desc, actionLabel, progressPct, onAction }) {
     const banner = document.getElementById('update-banner');
@@ -1053,13 +1103,20 @@
               progressPct: 5
             });
           } else if (data.state === 'downloading') {
-            if (statusEl) statusEl.textContent = `Mengunduh update (${data.percent}%)...`;
+            const pct = Math.max(0, Math.min(100, Math.round(data.percent || 0)));
+            let detail = `${pct}%`;
+            if (data.total > 0) {
+              const speedMb = formatBytesMB(data.bytesPerSecond);
+              detail = `${pct}% • ${formatBytesMB(data.transferred)} / ${formatBytesMB(data.total)} MB${data.bytesPerSecond > 0 ? ` (${speedMb} MB/s)` : ''}`;
+            }
+            if (statusEl) statusEl.textContent = `Mengunduh update (${detail})...`;
             showUpdateBanner({
               title: 'Mengunduh Update AuraBeat',
-              desc: `Progres unduhan: ${data.percent}%`,
-              progressPct: data.percent
+              desc: `Progres unduhan: ${detail}`,
+              progressPct: pct
             });
           } else if (data.state === 'downloaded') {
+            checkingDesktopUpdate = false;
             desktopUpdateReady = true;
             if (statusEl) statusEl.textContent = `v${data.version} siap dipasang!`;
             showUpdateBanner({
@@ -1070,9 +1127,14 @@
               onAction: () => global.electronAPI.installUpdate()
             });
           } else if (data.state === 'up-to-date') {
+            checkingDesktopUpdate = false;
             if (statusEl) statusEl.textContent = `Sudah versi terbaru (v${data.version})`;
           } else if (data.state === 'error') {
-            if (statusEl) statusEl.textContent = 'Belum ada rilis atau offline.';
+            checkingDesktopUpdate = false;
+            const shortMsg = String(data.message || 'Gagal memeriksa update').split('\n')[0].slice(0, 110);
+            console.warn('[AutoUpdater]', data.message || shortMsg);
+            if (statusEl) statusEl.textContent = `Gagal cek/unduh update: ${shortMsg}`;
+            hideUpdateBanner();
           }
         });
       }
@@ -1083,13 +1145,23 @@
             global.electronAPI.installUpdate();
             return;
           }
+          if (checkingDesktopUpdate) return;
+          checkingDesktopUpdate = true;
           if (statusEl) statusEl.textContent = 'Memeriksa pembaruan...';
-          const res = await global.electronAPI.checkForUpdates();
-          if (res && !res.supported) {
-            if (statusEl) statusEl.textContent = res.message;
-            showToast(res.message);
-          } else if (res && res.error) {
-            if (statusEl) statusEl.textContent = 'Gagal cek update: ' + res.error;
+          try {
+            const res = await global.electronAPI.checkForUpdates();
+            if (res && !res.supported) {
+              checkingDesktopUpdate = false;
+              if (statusEl) statusEl.textContent = res.message;
+              showToast(res.message);
+            } else if (res && res.error) {
+              checkingDesktopUpdate = false;
+              const shortErr = String(res.error).split('\n')[0].slice(0, 110);
+              if (statusEl) statusEl.textContent = `Gagal cek/unduh update: ${shortErr}`;
+            }
+          } catch (err) {
+            checkingDesktopUpdate = false;
+            if (statusEl) statusEl.textContent = `Gagal cek/unduh update: ${err?.message || err}`;
           }
         };
       }

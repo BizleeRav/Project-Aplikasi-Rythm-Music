@@ -22,6 +22,8 @@ function initAutoUpdater() {
     autoUpdaterInstance = autoUpdater;
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
+    // Stream the installer directly instead of slow blockmap HTTP Range patching on GitHub CDN.
+    autoUpdater.disableDifferentialDownload = true;
 
     autoUpdater.on('checking-for-update', () => {
       sendUpdateStatus({ state: 'checking', version: app.getVersion() });
@@ -42,7 +44,10 @@ function initAutoUpdater() {
     autoUpdater.on('download-progress', (p) => {
       sendUpdateStatus({
         state: 'downloading',
-        percent: Math.round(p?.percent || 0)
+        percent: Math.round(p?.percent || 0),
+        bytesPerSecond: p?.bytesPerSecond || 0,
+        transferred: p?.transferred || 0,
+        total: p?.total || 0
       });
     });
 
