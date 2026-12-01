@@ -1,10 +1,11 @@
 /**
- * AuraBeat Orbital Engine v2 — Authentic Beatblock-Style 360° Paddle Engine
+ * AuraBeat Orbital Engine v3 — True Beatblock-Grade 360° Paddle Experience
  * Composes window.OrbitalCore subsystems with:
- *  - Living "Aura-Core" mascot inside spinning vinyl center (eye-tracking, beat bounce, moods)
- *  - 360° Physical Shield Paddle with spring recoil, violet back-rim (Inverse) & amber side flanks (Side)
- *  - Full Beatblock note suite: Block, Hold, Inverse (180° through-center), Side Slam, Mine Hazard, Wave
- *  - Custom neon orbital reticle, dynamic stage spotlight beams, manual Right-Click/Shift Overdrive & HP bar
+ *  - Authentic tight Beatblock center proportions (compact Cranky/Aura-Core + close chunky shield + long runway)
+ *  - Per-song Beatblock arcade color theme + rotating geometric beat polygons
+ *  - 2-Hit Parabolic Rebound Bounce notes, Dual-Paddle Chorus Mode, Inverse 180°, Side Slam, Mine & Wave
+ *  - Physical kinetic block deflection debris + directional spring knockback on Cranky core & shield
+ *  - Custom neon orbital reticle, Manual Right-Click/Shift Overdrive & HP/Shield survival
  */
 (function (global) {
   'use strict';
@@ -20,6 +21,7 @@
     OrbitalChartEngine,
     OrbitalJudgmentEngine,
     OrbitalNoteProcessor,
+    pickTheme,
     clamp
   } = Core;
 
@@ -46,6 +48,7 @@
       this.beatOffset = this.chart.beatOffset;
       this.duration = this.chart.duration;
       this.approachSec = this.chart.approachSec;
+      this.theme = pickTheme(`${opts.coverUrl || ''}_${this.bpm}_${this.chart.difficulty || ''}`);
 
       this.mouseX = 640;
       this.mouseY = 200;
@@ -56,7 +59,7 @@
       this.timingErrorAlpha = 0;
       this.lastBeatIndex = -999;
 
-      // Aura-Core Mascot state
+      // Cranky / Aura-Core Mascot state
       this.coreMood = 'idle'; // idle | happy | hurt | overdrive
       this.coreMoodTimer = 0;
       this.blinkTimer = 2.6;
@@ -64,6 +67,7 @@
 
       this.keysDown = new Set();
       this.particles = [];
+      this.deflectedBlocks = [];
       this.shockwaves = [];
       this.radarPulses = [];
       this.popups = [];
@@ -90,9 +94,9 @@
       this.height = 720;
       this.cx = 640;
       this.cy = 374;
-      this.orbitR = 208;
-      this.vinylR = 112;
-      this.spawnR = 530;
+      this.orbitR = 78;
+      this.vinylR = 46;
+      this.spawnR = 390;
 
       this._onResize = this._resize.bind(this);
       this._onMouseMove = this._handleMouseMove.bind(this);
@@ -110,7 +114,7 @@
           angle: Math.random() * Math.PI * 2,
           dist: 0.15 + Math.random() * 0.95,
           spd: 0.08 + Math.random() * 0.24,
-          size: 1.0 + Math.random() * 2.1,
+          size: 1.0 + Math.random() * 2.0,
           hueIdx: i % 3
         });
       }
@@ -123,6 +127,7 @@
       this.paddle.reset(-Math.PI * 0.5);
       this.judgment.reset();
       this.particles = [];
+      this.deflectedBlocks = [];
       this.shockwaves = [];
       this.radarPulses = [];
       this.popups = [];
@@ -189,9 +194,11 @@
 
       this.cx = this.width * 0.5;
       this.cy = this.height * 0.52;
-      this.orbitR = Math.max(108, Math.min(this.width, this.height) * 0.295);
-      this.vinylR = this.orbitR * 0.48;
-      this.spawnR = this.orbitR * 2.55;
+      // Authentic Beatblock Tight Proportions: compact core + close paddle + wide runway
+      const minDim = Math.min(this.width, this.height);
+      this.vinylR = clamp(minDim * 0.068, 36, 54);
+      this.orbitR = clamp(minDim * 0.118, 66, 94);
+      this.spawnR = clamp(minDim * 0.56, 260, 460);
     }
 
     _handleMouseMove(e) {
@@ -200,7 +207,7 @@
       this.mouseY = e.clientY - rect.top;
       const dx = this.mouseX - this.cx;
       const dy = this.mouseY - this.cy;
-      if (Math.hypot(dx, dy) > 8) {
+      if (Math.hypot(dx, dy) > 6) {
         const songTime = this.sound ? this.sound.getSongTime() : 0;
         const dt = this._lastFrameMs ? clamp((performance.now() - this._lastFrameMs) / 1000, 0.004, 0.04) : (1 / 60);
         this.paddle.setAngle(Math.atan2(dy, dx), dt, songTime);
@@ -246,12 +253,12 @@
       if (this.judgment.activateOverdrive()) {
         this.sound.playSfx('fever');
         this.screenShake = 7;
-        this.shockwaves.push({ r: this.vinylR, maxR: this.spawnR, color: '#05d594', alpha: 1 });
-        this._spawnRingBurst('#ffd166', 28);
+        this.shockwaves.push({ r: this.vinylR, maxR: this.spawnR, color: this.theme.accent, alpha: 1 });
+        this._spawnRingBurst(this.theme.accent, 28);
         this.milestones.push({
           text: 'AURORA OVERDRIVE x2!',
-          color: '#ffd166',
-          y: this.cy - this.orbitR - 42,
+          color: this.theme.accent,
+          y: this.cy - this.orbitR - 58,
           alpha: 1.5
         });
         this._emitHud();
@@ -269,6 +276,25 @@
       }
     }
 
+    _spawnDeflectedBlock(angle, color, shape = 'square') {
+      if (this.deflectedBlocks.length >= 40) this.deflectedBlocks.shift();
+      const spread = (Math.random() - 0.5) * 0.65;
+      const outAng = angle + spread;
+      const spd = 220 + Math.random() * 140;
+      this.deflectedBlocks.push({
+        x: this.cx + Math.cos(angle) * (this.orbitR + 6),
+        y: this.cy + Math.sin(angle) * (this.orbitR + 6),
+        vx: Math.cos(outAng) * spd,
+        vy: Math.sin(outAng) * spd,
+        rot: angle,
+        vrot: (Math.random() > 0.5 ? 1 : -1) * (5 + Math.random() * 7),
+        size: 15,
+        color,
+        shape,
+        alpha: 1.0
+      });
+    }
+
     _processEvents(events) {
       if (!events || events.length === 0) return;
       let dirty = false;
@@ -280,7 +306,7 @@
 
         if (ev.kind === 'hold-tick') {
           this.sound.playSfx('sliderTick', 0.72);
-          this._spawnParticles(hx, hy, this.judgment.overdriveActive ? '#ffd166' : '#38bdf8', 3);
+          this._spawnParticles(hx, hy, this.judgment.overdriveActive ? this.theme.accent : this.theme.secondary, 3);
           continue;
         }
 
@@ -308,48 +334,56 @@
           continue;
         }
 
-        // Hit event
+        // Hit or bounce-rebound event
         this.catchFlash = 0.9;
         this.timingErrorAlpha = 0.95;
         this.coreMood = 'happy';
         this.coreMoodTimer = 0.28;
 
+        const isBounceRebound = ev.kind === 'bounce-rebound';
         const isPerfPlus = ev.tier === 'PERFECT+';
         const isPerf = ev.tier === 'PERFECT' || isPerfPlus;
-        let color = isPerfPlus || this.judgment.overdriveActive ? '#ffd166' : (isPerf ? '#05d594' : '#38bdf8');
+        let color = isPerfPlus || this.judgment.overdriveActive
+          ? this.theme.accent
+          : (isPerf ? this.theme.primary : this.theme.secondary);
         if (ev.noteType === 'inverse') color = '#c084fc';
         else if (ev.noteType === 'side') color = '#fb923c';
+        else if (ev.noteType === 'bounce') color = this.theme.bounce;
 
         if (ev.noteType === 'wave') {
           this.screenShake = Math.max(this.screenShake, 8);
           this.sound.playSfx(isPerf ? 'fever' : 'hitGood');
-          this.shockwaves.push({ r: this.orbitR, maxR: this.spawnR, color: '#ffd166', alpha: 1 });
-          this._spawnRingBurst('#ffd166', 28);
-        } else if (ev.noteType === 'inverse' || ev.noteType === 'side') {
-          this.sound.playSfx(isPerf ? 'spinTick' : 'hitGood', 0.85);
+          this.shockwaves.push({ r: this.orbitR, maxR: this.spawnR, color: this.theme.accent, alpha: 1 });
+          this._spawnRingBurst(this.theme.accent, 28);
+        } else if (ev.noteType === 'bounce' || ev.noteType === 'inverse' || ev.noteType === 'side') {
+          this.sound.playSfx(isPerf ? 'spinTick' : 'hitGood', 0.86);
         } else {
           this.sound.playSfx(isPerf ? 'hitPerfect' : 'hitGood', 0.74);
         }
 
-        this.shockwaves.push({ r: this.orbitR, maxR: this.orbitR + 42, color, alpha: 0.72 });
-        this._spawnParticles(hx, hy, color, isPerf ? 13 : 8, ev.noteType === 'block' || ev.noteType === 'inverse');
+        if (!isBounceRebound && (ev.noteType === 'block' || ev.noteType === 'bounce' || ev.noteType === 'inverse' || ev.noteType === 'side')) {
+          this._spawnDeflectedBlock(ev.angle, color, ev.noteType === 'inverse' ? 'diamond' : 'square');
+        }
+
+        this.shockwaves.push({ r: this.orbitR, maxR: this.orbitR + 38, color, alpha: 0.75 });
+        this._spawnParticles(hx, hy, color, isPerf ? 12 : 8, ev.noteType === 'block' || ev.noteType === 'inverse');
         this.popups.push({ text: ev.tier, sub: ev.subTag || '', color, x: hx, y: hy - 16, alpha: 1 });
 
         if (ev.justReadyOd) {
           this.sound.playSfx('spinTick', 0.95);
           this.milestones.push({
             text: 'OVERDRIVE SIAP! (KLIK KANAN / SHIFT)',
-            color: '#ffd166',
-            y: this.cy - this.orbitR - 42,
+            color: this.theme.accent,
+            y: this.cy - this.orbitR - 58,
             alpha: 1.6
           });
         } else if (ev.milestoneLabel) {
           this.sound.playSfx('spinTick', 0.9);
-          this._spawnRingBurst('#38bdf8', 18);
+          this._spawnRingBurst(this.theme.secondary, 18);
           this.milestones.push({
             text: ev.milestoneLabel,
-            color: '#38bdf8',
-            y: this.cy - this.orbitR - 42,
+            color: this.theme.secondary,
+            y: this.cy - this.orbitR - 58,
             alpha: 1.4
           });
         }
@@ -440,7 +474,6 @@
       const dt = this._lastFrameMs ? clamp((nowMs - this._lastFrameMs) / 1000, 0.001, 0.05) : (1 / 60);
       this._lastFrameMs = nowMs;
 
-      // Keyboard steering support alongside mouse
       if (this.keysDown.has('ArrowLeft') || this.keysDown.has('KeyA')) {
         this.paddle.applyKeyboardSteer(-1, dt, songTime);
         this.paddleTrail.push({ angle: this.paddle.angle, alpha: 0.9 });
@@ -457,15 +490,14 @@
       const odStatus = this.judgment.updateOverdrive(dt);
       if (odStatus === 'auto-activated') {
         this.sound.playSfx('fever');
-        this.shockwaves.push({ r: this.vinylR, maxR: this.spawnR, color: '#05d594', alpha: 1 });
-        this._spawnRingBurst('#ffd166', 24);
-        this.milestones.push({ text: 'AURORA OVERDRIVE x2!', color: '#ffd166', y: this.cy - this.orbitR - 42, alpha: 1.5 });
+        this.shockwaves.push({ r: this.vinylR, maxR: this.spawnR, color: this.theme.accent, alpha: 1 });
+        this._spawnRingBurst(this.theme.accent, 24);
+        this.milestones.push({ text: 'AURORA OVERDRIVE x2!', color: this.theme.accent, y: this.cy - this.orbitR - 58, alpha: 1.5 });
       }
       if ((this.judgment.overdriveActive || this.judgment.overdriveReady) && nowMs - this._lastHudEmitMs > 110) {
         this._emitHud();
       }
 
-      // Aura-Core blink & mood decay
       this.blinkTimer -= dt;
       if (this.blinkTimer <= 0) {
         if (!this.isBlinking) {
@@ -481,15 +513,14 @@
         if (this.coreMoodTimer <= 0) this.coreMood = 'idle';
       }
 
-      // Beat radar pulse
       if (songTime >= 0) {
         const beatIdx = Math.floor(((songTime - this.beatOffset) * this.bpm) / 60);
         if (beatIdx > this.lastBeatIndex) {
           this.lastBeatIndex = beatIdx;
           this.radarPulses.push({
-            r: this.vinylR,
-            alpha: this.judgment.overdriveActive ? 0.34 : 0.18,
-            color: this.judgment.overdriveActive ? '#ffd166' : '#38bdf8'
+            r: this.orbitR,
+            alpha: this.judgment.overdriveActive ? 0.36 : 0.18,
+            color: this.judgment.overdriveActive ? this.theme.accent : this.theme.secondary
           });
         }
       }
@@ -541,69 +572,76 @@
     }
 
     _renderBackdrop(ctx, w, h, songTime, dt, spec, pulse) {
-      ctx.fillStyle = '#06090e';
+      ctx.fillStyle = this.theme.bg;
       ctx.fillRect(-30, -30, w + 60, h + 60);
 
       if (this.coverImg) {
         ctx.save();
-        ctx.globalAlpha = this.judgment.overdriveActive ? 0.22 : 0.15;
+        ctx.globalAlpha = this.judgment.overdriveActive ? 0.20 : 0.13;
         const scale = Math.max(w / this.coverImg.width, h / this.coverImg.height);
         const dw = this.coverImg.width * scale;
         const dh = this.coverImg.height * scale;
         ctx.drawImage(this.coverImg, (w - dw) * 0.5, (h - dh) * 0.5, dw, dh);
         ctx.restore();
 
-        const dark = ctx.createRadialGradient(this.cx, this.cy, this.vinylR, this.cx, this.cy, Math.max(w, h) * 0.65);
-        dark.addColorStop(0, 'rgba(6, 9, 14, 0.44)');
-        dark.addColorStop(1, 'rgba(6, 9, 14, 0.94)');
+        const dark = ctx.createRadialGradient(this.cx, this.cy, this.orbitR, this.cx, this.cy, Math.max(w, h) * 0.65);
+        dark.addColorStop(0, 'rgba(5, 8, 15, 0.50)');
+        dark.addColorStop(1, 'rgba(5, 8, 15, 0.94)');
         ctx.fillStyle = dark;
         ctx.fillRect(-30, -30, w + 60, h + 60);
       }
 
-      // Dynamic Chorus / Overdrive spotlight beams
-      if (this.judgment.overdriveActive || spec.bass > 0.52) {
+      // Rotating geometric Beatblock background octagon rings
+      ctx.save();
+      ctx.translate(this.cx, this.cy);
+      ctx.rotate(songTime * 0.14);
+      ctx.strokeStyle = this.theme.grid;
+      ctx.lineWidth = 1.5;
+      for (const scalePoly of [1.8, 3.1]) {
+        const polyR = this.orbitR * scalePoly + pulse * 6;
+        ctx.beginPath();
+        for (let v = 0; v < 8; v++) {
+          const va = (v * Math.PI) / 4;
+          const vx = Math.cos(va) * polyR;
+          const vy = Math.sin(va) * polyR;
+          if (v === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      if (this.judgment.overdriveActive || this.paddle.dualActive || spec.bass > 0.52) {
         const beamCount = 6;
-        const beamAlpha = this.judgment.overdriveActive ? 0.08 : clamp((spec.bass - 0.50) * 0.14, 0, 0.07);
+        const beamAlpha = this.judgment.overdriveActive ? 0.09 : clamp((spec.bass - 0.50) * 0.14, 0.04, 0.08);
         ctx.save();
         ctx.globalAlpha = beamAlpha;
-        ctx.fillStyle = this.judgment.overdriveActive ? '#ffd166' : '#38bdf8';
+        ctx.fillStyle = this.judgment.overdriveActive ? this.theme.accent : this.theme.secondary;
         for (let b = 0; b < beamCount; b++) {
           const a = songTime * 0.45 + (b * Math.PI * 2) / beamCount;
           ctx.beginPath();
           ctx.moveTo(this.cx, this.cy);
-          ctx.arc(this.cx, this.cy, this.spawnR * 1.15, a - 0.08, a + 0.08);
+          ctx.arc(this.cx, this.cy, this.spawnR * 1.25, a - 0.07, a + 0.07);
           ctx.closePath();
           ctx.fill();
         }
         ctx.restore();
       }
 
-      const glow = ctx.createRadialGradient(this.cx, this.cy, this.vinylR * 0.45, this.cx, this.cy, this.orbitR * 2.25);
-      if (this.judgment.overdriveActive) {
-        glow.addColorStop(0, `rgba(255, 209, 102, ${0.14 + pulse * 0.14 + spec.bass * 0.14})`);
-        glow.addColorStop(0.5, `rgba(5, 213, 148, ${0.10 + spec.mid * 0.10})`);
-        glow.addColorStop(1, 'rgba(0,0,0,0)');
-      } else {
-        glow.addColorStop(0, `rgba(5, 213, 148, ${0.08 + pulse * 0.10 + spec.bass * 0.10})`);
-        glow.addColorStop(0.55, `rgba(56, 189, 248, ${0.04 + spec.mid * 0.06})`);
-        glow.addColorStop(1, 'rgba(0,0,0,0)');
-      }
-      ctx.fillStyle = glow;
-      ctx.fillRect(-30, -30, w + 60, h + 60);
-
       const maxStarR = Math.max(w, h) * 0.68;
       const spdMult = (this.judgment.overdriveActive ? 2.4 : 1.0) * (1 + spec.bass * 1.4);
-      const starCols = ['#05d594', '#38bdf8', '#ffd166'];
+      const starCols = [this.theme.primary, this.theme.secondary, this.theme.accent];
       for (const s of this.stars) {
         s.dist += s.spd * dt * spdMult;
         if (s.dist > 1.05) {
           s.dist = 0.15;
           s.angle = Math.random() * Math.PI * 2;
         }
-        const sr = this.vinylR + s.dist * (maxStarR - this.vinylR);
+        const sr = this.orbitR + s.dist * (maxStarR - this.orbitR);
         const sx = this.cx + Math.cos(s.angle) * sr;
         const sy = this.cy + Math.sin(s.angle) * sr;
-        ctx.globalAlpha = Math.min(0.65, s.dist * 0.75) * (this.judgment.overdriveActive ? 1.0 : 0.6);
+        ctx.globalAlpha = Math.min(0.60, s.dist * 0.72) * (this.judgment.overdriveActive ? 1.0 : 0.58);
         ctx.fillStyle = starCols[s.hueIdx];
         ctx.beginPath();
         ctx.arc(sx, sy, s.size * (0.6 + s.dist * 0.6), 0, Math.PI * 2);
@@ -614,8 +652,8 @@
       for (let i = this.radarPulses.length - 1; i >= 0; i--) {
         const rp = this.radarPulses[i];
         rp.r += 240 * dt;
-        rp.alpha -= dt * 0.34;
-        if (rp.alpha <= 0 || rp.r > this.spawnR * 1.1) {
+        rp.alpha -= dt * 0.36;
+        if (rp.alpha <= 0 || rp.r > this.spawnR * 1.15) {
           this.radarPulses.splice(i, 1);
           continue;
         }
@@ -631,11 +669,12 @@
     }
 
     _renderOrbitRing(ctx, songTime, pulse) {
-      const outerR = this.orbitR * 1.65;
+      const outerR = Math.min(this.spawnR * 0.85, this.orbitR * 2.8);
 
+      // Clean outer runway perimeter + live song progress ring
       ctx.beginPath();
       ctx.arc(this.cx, this.cy, outerR, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
       ctx.lineWidth = 2;
       ctx.stroke();
 
@@ -643,17 +682,20 @@
         const songProg = clamp(songTime / this.duration, 0, 1);
         ctx.beginPath();
         ctx.arc(this.cx, this.cy, outerR, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * songProg);
-        ctx.strokeStyle = this.judgment.overdriveActive ? 'rgba(255, 209, 102, 0.35)' : 'rgba(5, 213, 148, 0.25)';
+        ctx.strokeStyle = this.judgment.overdriveActive ? this.theme.accent : this.theme.primary;
+        ctx.globalAlpha = 0.28;
         ctx.lineWidth = 2.5;
         ctx.stroke();
+        ctx.globalAlpha = 1;
       }
 
+      // Main judgment orbit ring hugging the paddle
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, this.orbitR + pulse * 3, 0, Math.PI * 2);
-      ctx.strokeStyle = this.judgment.overdriveActive
-        ? `rgba(255, 209, 102, ${0.32 + pulse * 0.22})`
-        : `rgba(255, 255, 255, ${0.18 + pulse * 0.16})`;
-      ctx.lineWidth = 2.5;
+      ctx.arc(this.cx, this.cy, this.orbitR + pulse * 2.2, 0, Math.PI * 2);
+      ctx.strokeStyle = this.paddle.dualActive
+        ? 'rgba(255, 209, 102, 0.45)'
+        : (this.judgment.overdriveActive ? 'rgba(255, 209, 102, 0.35)' : 'rgba(255, 255, 255, 0.22)');
+      ctx.lineWidth = 2.4;
       ctx.stroke();
     }
 
@@ -661,7 +703,8 @@
       let nextNote = null;
       for (const n of this.notes) {
         if (n.judged || n.type === 'wave' || n.type === 'hold' || n.type === 'mine') continue;
-        const dt = n.time - songTime;
+        const targetT = (n.type === 'bounce' && n.bounceStage === 1) ? n.reboundTime : n.time;
+        const dt = targetT - songTime;
         if (dt > 0.34) break;
         if (dt >= -0.04) {
           nextNote = n;
@@ -670,160 +713,152 @@
       }
       if (!nextNote) return;
 
-      const targetAng = nextNote.type === 'inverse' ? nextNote.exitAngle : nextNote.angle;
-      const aligned = OrbitalMath.angleDiff(this.paddle.angle, targetAng) <= (this.paddle.widthRad * 0.58);
+      const targetAng = nextNote.type === 'inverse'
+        ? nextNote.exitAngle
+        : ((nextNote.type === 'bounce' && nextNote.bounceStage === 1) ? nextNote.reboundAngle : nextNote.angle);
+      const aligned = this.paddle.coversAngle(targetAng, 1.15);
       if (!aligned) return;
 
       ctx.save();
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, this.orbitR, targetAng - 0.16, targetAng + 0.16);
+      ctx.arc(this.cx, this.cy, this.orbitR, targetAng - 0.18, targetAng + 0.18);
       ctx.strokeStyle = nextNote.type === 'inverse'
         ? 'rgba(192, 132, 252, 0.72)'
-        : (nextNote.type === 'side' ? 'rgba(251, 146, 60, 0.72)' : 'rgba(5, 213, 148, 0.55)');
-      ctx.lineWidth = 18;
+        : (nextNote.type === 'side' ? 'rgba(251, 146, 60, 0.72)' : 'rgba(255, 255, 255, 0.38)');
+      ctx.lineWidth = 14;
       ctx.lineCap = 'round';
       ctx.stroke();
       ctx.restore();
     }
 
     _renderAuraCoreCenter(ctx, spec, pulse) {
-      // 64-bar radial Aurora EQ visualizer
+      const coreX = this.cx + this.paddle.coreOffsetX;
+      const coreY = this.cy + this.paddle.coreOffsetY;
+
+      // Subtle compact radial EQ halo hugging core
       if (spec.bins) {
-        const bars = 64;
+        const bars = 48;
         for (let i = 0; i < bars; i++) {
           const ang = (Math.PI * 2 * i) / bars - Math.PI * 0.5;
           const v = (spec.bins[i % spec.bins.length] || 0) / 255;
-          const len = 4 + v * (this.orbitR - this.vinylR) * 0.58;
-          const r0 = this.vinylR + 10;
+          const len = 3 + v * Math.max(8, (this.orbitR - this.vinylR) * 0.42);
+          const r0 = this.vinylR + 5;
           const r1 = r0 + len;
-          ctx.strokeStyle = this.judgment.overdriveActive
-            ? (i % 2 === 0 ? 'rgba(255, 209, 102, 0.65)' : 'rgba(5, 213, 148, 0.65)')
-            : (i % 2 === 0 ? 'rgba(5, 213, 148, 0.52)' : 'rgba(56, 189, 248, 0.52)');
-          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = this.judgment.overdriveActive ? this.theme.accent : (i % 2 === 0 ? this.theme.primary : this.theme.secondary);
+          ctx.globalAlpha = 0.42;
+          ctx.lineWidth = 2;
           ctx.beginPath();
-          ctx.moveTo(this.cx + Math.cos(ang) * r0, this.cy + Math.sin(ang) * r0);
-          ctx.lineTo(this.cx + Math.cos(ang) * r1, this.cy + Math.sin(ang) * r1);
+          ctx.moveTo(coreX + Math.cos(ang) * r0, coreY + Math.sin(ang) * r0);
+          ctx.lineTo(coreX + Math.cos(ang) * r1, coreY + Math.sin(ang) * r1);
           ctx.stroke();
         }
+        ctx.globalAlpha = 1;
       }
 
-      // Overdrive Charge Progress Arc around vinyl edge
-      ctx.beginPath();
-      ctx.arc(this.cx, this.cy, this.vinylR + 6, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
-      ctx.lineWidth = 3.5;
-      ctx.stroke();
-
+      // Overdrive Charge Arc around core edge
       if (this.judgment.overdrive > 0) {
         const pct = clamp(this.judgment.overdrive / 100, 0, 1);
         ctx.beginPath();
-        ctx.arc(this.cx, this.cy, this.vinylR + 6, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * pct);
-        ctx.strokeStyle = (this.judgment.overdriveActive || this.judgment.overdriveReady) ? '#ffd166' : '#05d594';
-        ctx.lineWidth = 4;
+        ctx.arc(coreX, coreY, this.vinylR + 4, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * pct);
+        ctx.strokeStyle = (this.judgment.overdriveActive || this.judgment.overdriveReady) ? this.theme.accent : this.theme.primary;
+        ctx.lineWidth = 3;
         ctx.lineCap = 'round';
         ctx.stroke();
       }
 
-      // Rotating vinyl album art + Expressive Beatblock "Aura-Core" character overlay
-      const coreR = this.vinylR * (1 + pulse * 0.055);
+      const coreR = this.vinylR * (1 + pulse * 0.06);
       ctx.save();
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, coreR, 0, Math.PI * 2);
+      ctx.arc(coreX, coreY, coreR, 0, Math.PI * 2);
       ctx.clip();
 
       ctx.save();
-      ctx.translate(this.cx, this.cy);
+      ctx.translate(coreX, coreY);
       ctx.rotate(this.vinylRotation);
       if (this.coverImg) {
         const s = (coreR * 2) / Math.min(this.coverImg.width, this.coverImg.height);
-        ctx.globalAlpha = 0.42;
+        ctx.globalAlpha = 0.45;
         ctx.drawImage(this.coverImg, -this.coverImg.width * s * 0.5, -this.coverImg.height * s * 0.5, this.coverImg.width * s, this.coverImg.height * s);
       }
       ctx.restore();
 
-      const gFace = ctx.createRadialGradient(this.cx, this.cy, coreR * 0.1, this.cx, this.cy, coreR);
-      gFace.addColorStop(0, this.coreMood === 'hurt' ? 'rgba(127, 29, 29, 0.72)' : 'rgba(13, 24, 42, 0.65)');
-      gFace.addColorStop(1, 'rgba(6, 9, 14, 0.88)');
+      const gFace = ctx.createRadialGradient(coreX, coreY, coreR * 0.1, coreX, coreY, coreR);
+      gFace.addColorStop(0, this.coreMood === 'hurt' ? 'rgba(127, 29, 29, 0.76)' : 'rgba(13, 24, 42, 0.68)');
+      gFace.addColorStop(1, 'rgba(5, 8, 15, 0.90)');
       ctx.fillStyle = gFace;
-      ctx.fillRect(this.cx - coreR, this.cy - coreR, coreR * 2, coreR * 2);
+      ctx.fillRect(coreX - coreR, coreY - coreR, coreR * 2, coreR * 2);
       ctx.restore();
 
-      // Core Rim
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, coreR, 0, Math.PI * 2);
+      ctx.arc(coreX, coreY, coreR, 0, Math.PI * 2);
       ctx.strokeStyle = this.coreMood === 'hurt'
         ? '#f43f5e'
-        : (this.judgment.overdriveActive ? '#ffd166' : 'rgba(56, 189, 248, 0.65)');
-      ctx.lineWidth = 2.8;
+        : (this.judgment.overdriveActive ? this.theme.accent : '#ffffff');
+      ctx.lineWidth = 3;
       ctx.stroke();
 
-      // Expressive Beatblock Eyes looking toward paddle angle!
-      const lookX = Math.cos(this.paddle.angle) * (coreR * 0.10);
-      const lookY = Math.sin(this.paddle.angle) * (coreR * 0.08);
-      const ex = this.cx + lookX;
-      const ey = this.cy + lookY;
+      // Cranky-style expressive eyes looking directly toward paddle.angle
+      const lookX = Math.cos(this.paddle.angle) * (coreR * 0.12);
+      const lookY = Math.sin(this.paddle.angle) * (coreR * 0.10);
+      const ex = coreX + lookX;
+      const ey = coreY + lookY;
       const eyeSpread = coreR * 0.28;
       const eyeColor = this.coreMood === 'hurt'
         ? '#fda4af'
-        : (this.judgment.overdriveActive ? '#ffd166' : '#e0f2fe');
+        : (this.judgment.overdriveActive ? this.theme.accent : '#f8fafc');
 
       ctx.save();
       ctx.strokeStyle = eyeColor;
       ctx.fillStyle = eyeColor;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 2.6;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
       if (this.coreMood === 'hurt') {
-        // Shocked > < eyes
         for (const s of [-1, 1]) {
           const cxE = ex + s * eyeSpread;
           ctx.beginPath();
-          ctx.moveTo(cxE - s * 7, ey - 7);
-          ctx.lineTo(cxE + s * 4, ey - 1);
-          ctx.lineTo(cxE - s * 7, ey + 5);
+          ctx.moveTo(cxE - s * 5, ey - 5);
+          ctx.lineTo(cxE + s * 3, ey - 1);
+          ctx.lineTo(cxE - s * 5, ey + 4);
           ctx.stroke();
         }
       } else if (this.isBlinking) {
         for (const s of [-1, 1]) {
           ctx.beginPath();
-          ctx.moveTo(ex + s * eyeSpread - 7, ey - 2);
-          ctx.lineTo(ex + s * eyeSpread + 7, ey - 2);
+          ctx.moveTo(ex + s * eyeSpread - 5, ey - 2);
+          ctx.lineTo(ex + s * eyeSpread + 5, ey - 2);
           ctx.stroke();
         }
       } else if (this.coreMood === 'happy' || this.judgment.overdriveActive) {
-        // Cheerful ^ ^ eyes
         for (const s of [-1, 1]) {
           ctx.beginPath();
-          ctx.arc(ex + s * eyeSpread, ey + 2, 7.5, Math.PI * 1.12, Math.PI * 1.88);
+          ctx.arc(ex + s * eyeSpread, ey + 1, 5.5, Math.PI * 1.12, Math.PI * 1.88);
           ctx.stroke();
         }
       } else {
-        // Crisp glowing arcade eyes
         for (const s of [-1, 1]) {
           ctx.beginPath();
-          ctx.roundRect(ex + s * eyeSpread - 4.5, ey - 9, 9, 15, 4.5);
+          ctx.roundRect(ex + s * eyeSpread - 3.2, ey - 7, 6.4, 11, 3.2);
           ctx.fill();
         }
       }
 
-      // Subtle small mouth
       ctx.beginPath();
       if (this.coreMood === 'hurt') {
-        ctx.arc(ex, ey + 15, 4.5, 0, Math.PI * 2);
+        ctx.arc(ex, ey + 10, 3.5, 0, Math.PI * 2);
         ctx.stroke();
       } else {
-        ctx.arc(ex, ey + 11, 5.5, 0.15 * Math.PI, 0.85 * Math.PI);
+        ctx.arc(ex, ey + 7, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
         ctx.stroke();
       }
       ctx.restore();
     }
 
     _renderIncomingNotes(ctx, songTime) {
-      // 1. Subtle sequence guide thread between upcoming blocks
       const upcoming = [];
       for (const n of this.notes) {
-        if (n.judged || n.type === 'wave' || n.type === 'mine' || n.type === 'inverse') continue;
+        if (n.judged || n.type === 'wave' || n.type === 'mine' || n.type === 'inverse' || n.bounceStage === 1) continue;
         const dt = n.time - songTime;
         if (dt > this.approachSec) break;
         if (dt >= -0.05) upcoming.push(n);
@@ -838,7 +873,7 @@
           const ra = this.orbitR + OrbitalMath.approachCurve(Math.max(0, (a.time - songTime) / this.approachSec)) * (this.spawnR - this.orbitR);
           const rb = this.orbitR + OrbitalMath.approachCurve(Math.max(0, (b.time - songTime) / this.approachSec)) * (this.spawnR - this.orbitR);
           const angA = a.type === 'hold' ? a.endAngle : a.angle;
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.13)';
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
           ctx.beginPath();
           ctx.moveTo(this.cx + Math.cos(angA) * ra, this.cy + Math.sin(angA) * ra);
           ctx.lineTo(this.cx + Math.cos(b.angle) * rb, this.cy + Math.sin(b.angle) * rb);
@@ -847,10 +882,17 @@
         ctx.restore();
       }
 
-      // 2. Render each active note in deterministic visual layers
       for (let i = this.notes.length - 1; i >= 0; i--) {
         const n = this.notes[i];
         if (n.judged) continue;
+
+        if (n.type === 'bounce') {
+          if (n.bounceStage === 1 || (n.time - songTime <= this.approachSec)) {
+            this._renderBounce(ctx, n, songTime);
+          }
+          continue;
+        }
+
         const dt = n.time - songTime;
         if (dt > this.approachSec) continue;
 
@@ -860,14 +902,14 @@
           ctx.save();
           ctx.globalAlpha = Math.min(1, prog * 2);
           ctx.beginPath();
-          ctx.arc(this.cx, this.cy, Math.max(this.orbitR * 0.6, r), 0, Math.PI * 2);
-          ctx.strokeStyle = '#ffd166';
-          ctx.lineWidth = 5;
+          ctx.arc(this.cx, this.cy, Math.max(this.orbitR * 0.7, r), 0, Math.PI * 2);
+          ctx.strokeStyle = this.theme.accent;
+          ctx.lineWidth = 4.5;
           ctx.stroke();
 
-          ctx.font = '800 13px "Plus Jakarta Sans", sans-serif';
+          ctx.font = '800 12.5px "Plus Jakarta Sans", sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillStyle = '#ffd166';
+          ctx.fillStyle = this.theme.accent;
           ctx.fillText('KLIK / SPASI GELOMBANG!', this.cx, this.cy - Math.max(this.orbitR, r) - 10);
           ctx.restore();
           continue;
@@ -892,7 +934,7 @@
         const fade = clamp((1.05 - u) * 3.0, 0.2, 1);
 
         if (n.type === 'mine') {
-          this._renderMine(ctx, x, y, n.angle, fade, u, songTime);
+          this._renderMine(ctx, x, y, n.angle, fade, songTime);
           continue;
         }
 
@@ -900,10 +942,9 @@
         ctx.globalAlpha = fade;
 
         if (n.type === 'side') {
-          // Amber directional chevron + curved flick arrow on orbit ring
-          const arrowR = this.orbitR + 18;
-          const sweepSpan = 0.24 * (n.direction || 1);
-          ctx.strokeStyle = 'rgba(251, 146, 60, 0.65)';
+          const arrowR = this.orbitR + 14;
+          const sweepSpan = 0.26 * (n.direction || 1);
+          ctx.strokeStyle = 'rgba(251, 146, 60, 0.72)';
           ctx.lineWidth = 3;
           ctx.beginPath();
           ctx.arc(this.cx, this.cy, arrowR, Math.min(n.angle, n.angle + sweepSpan), Math.max(n.angle, n.angle + sweepSpan));
@@ -915,10 +956,10 @@
           ctx.strokeStyle = '#fef3c7';
           ctx.lineWidth = 2.4;
           ctx.beginPath();
-          ctx.moveTo(15, 0);
-          ctx.lineTo(-9, -11);
-          ctx.lineTo(-4, 0);
-          ctx.lineTo(-9, 11);
+          ctx.moveTo(13, 0);
+          ctx.lineTo(-8, -9.5);
+          ctx.lineTo(-3.5, 0);
+          ctx.lineTo(-8, 9.5);
           ctx.closePath();
           ctx.fill();
           ctx.stroke();
@@ -926,48 +967,112 @@
           continue;
         }
 
-        // Standard Beatblock rounded Square Block + radial guide streak
-        const tailR = r + 26;
-        ctx.strokeStyle = this.judgment.overdriveActive
-          ? 'rgba(255, 209, 102, 0.48)'
-          : (n.band === 'low' ? 'rgba(5, 213, 148, 0.42)' : 'rgba(56, 189, 248, 0.42)');
+        // Standard Beatblock rounded Block with crisp black arcade rim & white center
+        const tailR = r + 24;
+        const col = this.judgment.overdriveActive
+          ? this.theme.accent
+          : (n.band === 'low' ? this.theme.primary : this.theme.secondary);
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = fade * 0.45;
         ctx.lineWidth = 3;
         ctx.beginPath();
         ctx.moveTo(this.cx + Math.cos(n.angle) * tailR, this.cy + Math.sin(n.angle) * tailR);
         ctx.lineTo(x, y);
         ctx.stroke();
+        ctx.globalAlpha = fade;
 
-        const col = this.judgment.overdriveActive ? '#ffd166' : (n.band === 'low' ? '#05d594' : '#38bdf8');
         ctx.translate(x, y);
         ctx.rotate(n.angle);
         ctx.fillStyle = col;
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.6;
+        ctx.lineWidth = 2.5;
         ctx.beginPath();
-        ctx.roundRect(-12, -12, 24, 24, 5);
+        ctx.roundRect(-11, -11, 22, 22, 4.5);
         ctx.fill();
         ctx.stroke();
 
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(-4, -4, 8, 8);
+        ctx.fillRect(-3.5, -3.5, 7, 7);
         ctx.restore();
       }
     }
 
+    _renderBounce(ctx, n, songTime) {
+      let x;
+      let y;
+      let rot;
+      let fade = 1;
+
+      if (n.bounceStage === 0) {
+        const u = (n.time - songTime) / this.approachSec;
+        const curvedU = OrbitalMath.approachCurve(Math.max(-0.08, u));
+        const r = this.orbitR + curvedU * (this.spawnR - this.orbitR);
+        x = this.cx + Math.cos(n.angle) * r;
+        y = this.cy + Math.sin(n.angle) * r;
+        rot = n.angle;
+        fade = clamp((1.05 - u) * 3.0, 0.25, 1);
+
+        // Preview parabolic rebound trajectory dot arc
+        ctx.save();
+        ctx.globalAlpha = fade * 0.45;
+        ctx.setLineDash([4, 5]);
+        ctx.strokeStyle = this.theme.bounce;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let s = 0; s <= 10; s++) {
+          const p = s / 10;
+          const rp = this.orbitR + Math.sin(p * Math.PI) * (this.orbitR * 1.45);
+          const ap = OrbitalMath.lerpAngle(n.angle, n.reboundAngle, p);
+          const px = this.cx + Math.cos(ap) * rp;
+          const py = this.cy + Math.sin(ap) * rp;
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        // Stage 1: Airborne rebounding parabola from orbitR -> peak -> reboundAngle @ reboundTime
+        const airDur = Math.max(0.1, n.reboundTime - n.time);
+        const p = clamp((songTime - n.time) / airDur, 0, 1.05);
+        const r = this.orbitR + Math.sin(clamp(p, 0, 1) * Math.PI) * (this.orbitR * 1.45);
+        const ang = OrbitalMath.lerpAngle(n.angle, n.reboundAngle, clamp(p, 0, 1));
+        x = this.cx + Math.cos(ang) * r;
+        y = this.cy + Math.sin(ang) * r;
+        rot = ang + p * Math.PI * 2;
+      }
+
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      ctx.fillStyle = this.theme.bounce;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.roundRect(-11.5, -11.5, 23, 23, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#090d16';
+      ctx.font = '800 9.5px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('2x', 0, 0.5);
+      ctx.restore();
+    }
+
     _renderInverse(ctx, n, u) {
-      // Piece-wise trajectory: +spawnR along n.angle (u=1..0.28) -> through center (0,0) -> +orbitR along exitAngle (u=0.28..0)
       const fade = clamp((1.05 - u) * 3.0, 0.25, 1);
-      const sx = this.cx + Math.cos(n.angle) * (this.orbitR * 1.35);
-      const sy = this.cy + Math.sin(n.angle) * (this.orbitR * 1.35);
+      const sx = this.cx + Math.cos(n.angle) * (this.orbitR * 1.65);
+      const sy = this.cy + Math.sin(n.angle) * (this.orbitR * 1.65);
       const ex = this.cx + Math.cos(n.exitAngle) * this.orbitR;
       const ey = this.cy + Math.sin(n.exitAngle) * this.orbitR;
 
       ctx.save();
       ctx.globalAlpha = fade;
 
-      // Dashed violet through-center guide line
       ctx.setLineDash([5, 5]);
-      ctx.strokeStyle = 'rgba(192, 132, 252, 0.55)';
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.58)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(sx, sy);
@@ -975,55 +1080,52 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Target hollow diamond marker on opposite orbit rim
       ctx.save();
       ctx.translate(ex, ey);
       ctx.rotate(n.exitAngle + Math.PI * 0.25);
-      ctx.strokeStyle = 'rgba(192, 132, 252, 0.72)';
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.78)';
       ctx.lineWidth = 2;
-      ctx.strokeRect(-9, -9, 18, 18);
+      ctx.strokeRect(-8.5, -8.5, 17, 17);
       ctx.restore();
 
-      // Moving hollow diamond position
       let px;
       let py;
-      if (u >= 0.28) {
-        const t1 = (u - 0.28) / 0.72;
+      if (u >= 0.24) {
+        const t1 = (u - 0.24) / 0.76;
         const r = t1 * this.spawnR;
         px = this.cx + Math.cos(n.angle) * r;
         py = this.cy + Math.sin(n.angle) * r;
       } else {
-        const t2 = (0.28 - u) / 0.28;
+        const t2 = (0.24 - u) / 0.24;
         const r = t2 * this.orbitR;
         px = this.cx + Math.cos(n.exitAngle) * r;
         py = this.cy + Math.sin(n.exitAngle) * r;
       }
 
       ctx.translate(px, py);
-      ctx.rotate((u >= 0.28 ? n.angle : n.exitAngle) + Math.PI * 0.25);
+      ctx.rotate((u >= 0.24 ? n.angle : n.exitAngle) + Math.PI * 0.25);
       ctx.fillStyle = '#2e1065';
       ctx.strokeStyle = '#c084fc';
-      ctx.lineWidth = 3.2;
+      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.roundRect(-13, -13, 26, 26, 4);
+      ctx.roundRect(-11.5, -11.5, 23, 23, 4);
       ctx.fill();
       ctx.stroke();
 
       ctx.strokeStyle = '#f5f3ff';
       ctx.lineWidth = 2;
-      ctx.strokeRect(-5.5, -5.5, 11, 11);
+      ctx.strokeRect(-4.5, -4.5, 9, 9);
       ctx.restore();
     }
 
-    _renderMine(ctx, x, y, angle, fade, u, songTime) {
+    _renderMine(ctx, x, y, angle, fade, songTime) {
       ctx.save();
       ctx.globalAlpha = fade;
       ctx.translate(x, y);
       ctx.rotate(songTime * 4.5 + angle);
 
-      // 8-spike crimson hazard silhouette
-      const outer = 16;
-      const inner = 10;
+      const outer = 14.5;
+      const inner = 9;
       ctx.fillStyle = '#f43f5e';
       ctx.beginPath();
       for (let k = 0; k < 16; k++) {
@@ -1037,11 +1139,11 @@
 
       ctx.fillStyle = '#18080e';
       ctx.beginPath();
-      ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+      ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.rotate(-(songTime * 4.5 + angle));
-      ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
+      ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#fda4af';
@@ -1053,8 +1155,9 @@
       const steps = 16;
       ctx.save();
       ctx.lineCap = 'round';
-      ctx.lineWidth = 11;
-      ctx.strokeStyle = n.hit ? 'rgba(5, 213, 148, 0.85)' : 'rgba(56, 189, 248, 0.62)';
+      ctx.lineWidth = 10;
+      ctx.strokeStyle = n.hit ? this.theme.primary : this.theme.secondary;
+      ctx.globalAlpha = n.hit ? 0.85 : 0.65;
       ctx.beginPath();
 
       for (let s = 0; s <= steps; s++) {
@@ -1081,20 +1184,70 @@
       const hx = this.cx + Math.cos(headAng) * headR;
       const hy = this.cy + Math.sin(headAng) * headR;
 
+      ctx.globalAlpha = 1;
       ctx.beginPath();
-      ctx.arc(hx, hy, 11.5, 0, Math.PI * 2);
+      ctx.arc(hx, hy, 10, 0, Math.PI * 2);
       ctx.fillStyle = '#ffffff';
       ctx.fill();
-      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeStyle = this.theme.secondary;
       ctx.lineWidth = 3;
       ctx.stroke();
       ctx.restore();
     }
 
+    _drawSinglePaddleArc(ctx, angle, renderR, isTwin = false) {
+      const halfArc = this.paddle.widthRad * 0.5;
+      const startA = angle - halfArc;
+      const endA = angle + halfArc;
+
+      // Dark outer Beatblock bumper silhouette outline
+      ctx.beginPath();
+      ctx.arc(this.cx, this.cy, renderR, startA, endA);
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 15 + this.catchFlash * 3 + this.slashFlash * 4;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+      ctx.stroke();
+
+      // Inner Violet Inverse-Catch Back Rim (primary shield only)
+      if (!isTwin) {
+        ctx.beginPath();
+        ctx.arc(this.cx, this.cy, Math.max(16, renderR - 6), startA + 0.05, endA - 0.05);
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 3.5 + this.paddle.backFlare * 3.5;
+        ctx.strokeStyle = this.paddle.backFlare > 0.1 ? '#e9d5ff' : 'rgba(168, 85, 247, 0.78)';
+        ctx.stroke();
+      }
+
+      // Main Front Shield Color Body
+      ctx.beginPath();
+      ctx.arc(this.cx, this.cy, renderR, startA, endA);
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 10 + this.catchFlash * 3 + this.slashFlash * 4;
+      ctx.strokeStyle = this.slashFlash > 0.15
+        ? this.theme.accent
+        : (isTwin ? this.theme.accent : (this.judgment.overdriveActive ? this.theme.accent : this.theme.primary));
+      ctx.stroke();
+
+      // Crisp Inner White Arcade Core
+      ctx.beginPath();
+      ctx.arc(this.cx, this.cy, renderR, startA, endA);
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+
+      // Amber Side-Edge Flank Tips
+      const tipCol = this.paddle.sideFlare > 0.1 ? '#fef08a' : '#fb923c';
+      for (const edgeAng of [startA, endA]) {
+        ctx.fillStyle = tipCol;
+        ctx.beginPath();
+        ctx.arc(this.cx + Math.cos(edgeAng) * renderR, this.cy + Math.sin(edgeAng) * renderR, 4.2 + this.paddle.sideFlare * 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     _renderPaddle(ctx, dt) {
       const halfArc = this.paddle.widthRad * 0.5;
-      const startA = this.paddle.angle - halfArc;
-      const endA = this.paddle.angle + halfArc;
       const renderR = this.orbitR + this.paddle.recoilPos;
 
       for (let i = this.paddleTrail.length - 1; i >= 0; i--) {
@@ -1106,72 +1259,70 @@
         }
         ctx.beginPath();
         ctx.arc(this.cx, this.cy, renderR, tr.angle - halfArc * 0.85, tr.angle + halfArc * 0.85);
-        ctx.strokeStyle = this.judgment.overdriveActive
-          ? `rgba(255, 209, 102, ${tr.alpha * 0.28})`
-          : `rgba(56, 189, 248, ${tr.alpha * 0.24})`;
-        ctx.lineWidth = 9;
-        ctx.lineCap = 'round';
-        ctx.stroke();
-      }
-
-      ctx.save();
-      // Subtle radial aim guide line
-      ctx.beginPath();
-      ctx.moveTo(this.cx + Math.cos(this.paddle.angle) * (this.vinylR + 8), this.cy + Math.sin(this.paddle.angle) * (this.vinylR + 8));
-      ctx.lineTo(this.cx + Math.cos(this.paddle.angle) * (renderR - 8), this.cy + Math.sin(this.paddle.angle) * (renderR - 8));
-      ctx.strokeStyle = this.judgment.overdriveActive ? 'rgba(255, 209, 102, 0.22)' : 'rgba(56, 189, 248, 0.16)';
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-
-      if (this.slashFlash > 0.05) {
-        const flareR = renderR + (1 - this.slashFlash) * 42;
-        ctx.globalAlpha = this.slashFlash;
-        ctx.beginPath();
-        ctx.arc(this.cx, this.cy, flareR, startA - 0.18, endA + 0.18);
-        ctx.strokeStyle = '#ffd166';
-        ctx.lineWidth = 6 * this.slashFlash;
+        ctx.strokeStyle = this.judgment.overdriveActive ? this.theme.accent : this.theme.secondary;
+        ctx.globalAlpha = tr.alpha * 0.24;
+        ctx.lineWidth = 8;
         ctx.lineCap = 'round';
         ctx.stroke();
         ctx.globalAlpha = 1;
       }
 
-      // 1. Inner Violet Inverse-Catch Back Rim
+      ctx.save();
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, Math.max(20, renderR - 6), startA + 0.04, endA - 0.04);
-      ctx.lineCap = 'round';
-      ctx.lineWidth = 4 + this.paddle.backFlare * 4;
-      ctx.strokeStyle = this.paddle.backFlare > 0.1 ? '#e9d5ff' : 'rgba(168, 85, 247, 0.72)';
+      ctx.moveTo(this.cx + Math.cos(this.paddle.angle) * (this.vinylR + 4), this.cy + Math.sin(this.paddle.angle) * (this.vinylR + 4));
+      ctx.lineTo(this.cx + Math.cos(this.paddle.angle) * (renderR - 6), this.cy + Math.sin(this.paddle.angle) * (renderR - 6));
+      ctx.strokeStyle = this.judgment.overdriveActive ? 'rgba(255, 209, 102, 0.25)' : 'rgba(255, 255, 255, 0.16)';
+      ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      // 2. Main Front Shield Body
-      ctx.beginPath();
-      ctx.arc(this.cx, this.cy, renderR, startA, endA);
-      ctx.lineCap = 'round';
-      ctx.lineWidth = 11 + this.catchFlash * 4 + this.slashFlash * 5;
-      ctx.strokeStyle = this.slashFlash > 0.15
-        ? '#ffd166'
-        : (this.judgment.overdriveActive ? '#ffd166' : '#05d594');
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(this.cx, this.cy, renderR, startA, endA);
-      ctx.lineCap = 'round';
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = '#ffffff';
-      ctx.stroke();
-
-      // 3. Amber Side-Edge Flank Tips (Side Note Strike Zones)
-      const tipCol = this.paddle.sideFlare > 0.1 ? '#fef08a' : '#fb923c';
-      for (const edgeAng of [startA, endA]) {
-        ctx.fillStyle = tipCol;
+      if (this.slashFlash > 0.05) {
+        const flareR = renderR + (1 - this.slashFlash) * 34;
+        ctx.globalAlpha = this.slashFlash;
         ctx.beginPath();
-        ctx.arc(this.cx + Math.cos(edgeAng) * renderR, this.cy + Math.sin(edgeAng) * renderR, 4.8 + this.paddle.sideFlare * 2.5, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.arc(this.cx, this.cy, flareR, this.paddle.angle - halfArc - 0.16, this.paddle.angle + halfArc + 0.16);
+        ctx.strokeStyle = this.theme.accent;
+        ctx.lineWidth = 5 * this.slashFlash;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      this._drawSinglePaddleArc(ctx, this.paddle.angle, renderR, false);
+      if (this.paddle.dualActive) {
+        this._drawSinglePaddleArc(ctx, OrbitalMath.oppositeAngle(this.paddle.angle), renderR, true);
       }
       ctx.restore();
     }
 
     _renderEffects(ctx, dt) {
+      // Flying deflected Beatblock debris
+      for (let i = this.deflectedBlocks.length - 1; i >= 0; i--) {
+        const db = this.deflectedBlocks[i];
+        db.x += db.vx * dt;
+        db.y += db.vy * dt;
+        db.vx *= Math.exp(-2.8 * dt);
+        db.vy *= Math.exp(-2.8 * dt);
+        db.rot += db.vrot * dt;
+        db.alpha -= dt * 2.8;
+        if (db.alpha <= 0) {
+          this.deflectedBlocks.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.globalAlpha = db.alpha * 0.75;
+        ctx.translate(db.x, db.y);
+        ctx.rotate(db.rot + (db.shape === 'diamond' ? Math.PI * 0.25 : 0));
+        ctx.strokeStyle = '#ffffff';
+        ctx.fillStyle = db.color;
+        ctx.lineWidth = 2;
+        const s = db.size * clamp(db.alpha, 0.3, 1);
+        ctx.beginPath();
+        ctx.roundRect(-s * 0.5, -s * 0.5, s, s, 3);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
       for (let i = this.shockwaves.length - 1; i >= 0; i--) {
         const sw = this.shockwaves[i];
         sw.r += (sw.maxR - sw.r) * 0.18;
@@ -1220,7 +1371,7 @@
           continue;
         }
         ctx.globalAlpha = clamp(pop.alpha, 0, 1);
-        ctx.font = '700 14px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '700 13.5px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = pop.color;
         ctx.fillText(pop.text, pop.x, pop.y);
@@ -1263,23 +1414,28 @@
         const norm = clamp(this.judgment.lastTimingErrorMs / this.chart.windows.goodMs, -1, 1);
         const px = mx + norm * (mw * 0.48);
         ctx.globalAlpha = this.timingErrorAlpha;
-        ctx.fillStyle = Math.abs(this.judgment.lastTimingErrorMs) <= this.chart.windows.perfectMs ? '#05d594' : '#38bdf8';
+        ctx.fillStyle = Math.abs(this.judgment.lastTimingErrorMs) <= this.chart.windows.perfectMs ? this.theme.primary : this.theme.secondary;
         ctx.beginPath();
         ctx.arc(px, my + 1.5, 4.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.globalAlpha = 1;
       }
 
-      // Live FC & Overdrive Ready pill
       ctx.save();
       ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'left';
-      ctx.fillStyle = this.judgment.isFullCombo ? '#ffd166' : 'rgba(148, 163, 184, 0.55)';
+      ctx.fillStyle = this.judgment.isFullCombo ? this.theme.accent : 'rgba(148, 163, 184, 0.55)';
       ctx.fillText(this.judgment.isFullCombo ? '★ FC PACE' : 'ACTIVE', 16, h - 14);
+
+      if (this.paddle.dualActive) {
+        ctx.textAlign = 'center';
+        ctx.fillStyle = this.theme.accent;
+        ctx.fillText('◆ DUAL PADDLE ACTIVE! ◆', w * 0.5, h - 36);
+      }
 
       if (this.judgment.overdriveReady && !this.judgment.overdriveActive) {
         ctx.textAlign = 'right';
-        ctx.fillStyle = '#ffd166';
+        ctx.fillStyle = this.theme.accent;
         ctx.fillText('OVERDRIVE SIAP! [KLIK KANAN / SHIFT]', w - 16, h - 14);
       }
       ctx.restore();
@@ -1289,7 +1445,7 @@
       ctx.save();
       ctx.translate(this.mouseX, this.mouseY);
       const r = 9 + this.slashFlash * 6;
-      ctx.strokeStyle = this.judgment.overdriveActive ? '#ffd166' : '#05d594';
+      ctx.strokeStyle = this.judgment.overdriveActive ? this.theme.accent : this.theme.primary;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(0, 0, r, 0, Math.PI * 2);
@@ -1309,10 +1465,10 @@
       ctx.font = '800 38px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = '#f8fafc';
-      ctx.fillText(secLeft > 0 ? String(secLeft) : 'GO!', this.cx, this.cy - this.orbitR - 36);
+      ctx.fillText(secLeft > 0 ? String(secLeft) : 'GO!', this.cx, this.cy - this.orbitR - 46);
       ctx.font = '600 12.5px "Plus Jakarta Sans", sans-serif';
       ctx.fillStyle = '#cbd5e1';
-      ctx.fillText('Blok: Tangkis Depan • Ungu Inverse: Tangkap Sisi Belakang • Ranjau Merah: Hindari! • Oranye Side: Sapu Samping', this.cx, this.cy + this.orbitR + 40);
+      ctx.fillText('Blok & Bounce 2x: Tangkis Depan • Ungu Inverse: Tangkap Belakang • Hindari Ranjau Merah • Oranye: Sapu Samping', this.cx, this.cy + this.orbitR + 48);
       ctx.restore();
     }
   }

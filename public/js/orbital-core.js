@@ -22,12 +22,32 @@
 
   const ORBITAL_NOTE_TYPES = Object.freeze([
     'block',
+    'bounce',
     'hold',
     'inverse',
     'side',
     'mine',
     'wave'
   ]);
+
+  const BEATBLOCK_THEMES = Object.freeze([
+    { name: 'Cyber Emerald', bg: '#05080f', grid: 'rgba(5, 213, 148, 0.10)', primary: '#05d594', secondary: '#38bdf8', accent: '#ffd166', bounce: '#a3e635' },
+    { name: 'Neon Synthwave', bg: '#090512', grid: 'rgba(236, 72, 153, 0.11)', primary: '#f472b6', secondary: '#38bdf8', accent: '#fde047', bounce: '#c084fc' },
+    { name: 'Arcade Cobalt', bg: '#040914', grid: 'rgba(56, 189, 248, 0.11)', primary: '#38bdf8', secondary: '#818cf8', accent: '#ffd166', bounce: '#34d399' },
+    { name: 'Sunset Bit', bg: '#0e0707', grid: 'rgba(251, 146, 60, 0.11)', primary: '#fb923c', secondary: '#f43f5e', accent: '#fde047', bounce: '#a3e635' },
+    { name: 'Violet Pulse', bg: '#070511', grid: 'rgba(168, 85, 247, 0.11)', primary: '#a855f7', secondary: '#2dd4bf', accent: '#ffd166', bounce: '#facc15' }
+  ]);
+
+  function pickTheme(seedStr = '') {
+    let h = 2166136261;
+    const s = String(seedStr || '');
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const idx = Math.abs(h) % BEATBLOCK_THEMES.length;
+    return BEATBLOCK_THEMES[idx];
+  }
 
   const DEFAULT_WINDOWS = Object.freeze({
     perfectPlusMs: 36,
@@ -107,9 +127,14 @@
       this.angle = OrbitalMath.normalizeAngle(initialAngle);
       this.prevAngle = this.angle;
       this.angularVelocity = 0;
+      this.dualActive = false;
       this.recoilPos = 0;
       this.recoilVel = 0;
       this.recoilDirAngle = this.angle;
+      this.coreOffsetX = 0;
+      this.coreOffsetY = 0;
+      this.coreVelX = 0;
+      this.coreVelY = 0;
       this.sideFlare = 0;
       this.backFlare = 0;
       this.frontFlare = 0;
@@ -147,22 +172,31 @@
       this.setAngle(this.angle + Math.sign(dir) * this.keySpeedRadSec * dt, dt, songTime);
     }
 
-    /** Apply physical inward knockback impulse when blocking a note. */
+    /** Apply physical inward knockback impulse to paddle & Cranky core when blocking a note. */
     triggerRecoil(strengthPx = 6.5, impactAngle = this.angle, mode = 'front') {
       const s = clamp(Number(strengthPx) || 6.5, 1, 18);
       this.recoilVel = clamp(this.recoilVel - s * 28, -460, 120);
       this.recoilDirAngle = OrbitalMath.normalizeAngle(impactAngle);
+      this.coreVelX = clamp(this.coreVelX - Math.cos(this.recoilDirAngle) * s * 18, -220, 220);
+      this.coreVelY = clamp(this.coreVelY - Math.sin(this.recoilDirAngle) * s * 18, -220, 220);
       if (mode === 'back') this.backFlare = 1.0;
       else if (mode === 'side') this.sideFlare = 1.0;
       else this.frontFlare = 1.0;
     }
 
-    /** Advance damped harmonic recoil spring and edge flares frame-rate independently. */
+    /** Advance damped harmonic recoil spring for paddle & directional core impact. */
     stepRecoil(dtSec = 1 / 60) {
       const dt = clamp(dtSec || (1 / 60), 0.001, 0.04);
       const accel = -380 * this.recoilPos - 24 * this.recoilVel;
       this.recoilVel += accel * dt;
       this.recoilPos = clamp(this.recoilPos + this.recoilVel * dt, -20, 12);
+
+      const ax = -340 * this.coreOffsetX - 22 * this.coreVelX;
+      const ay = -340 * this.coreOffsetY - 22 * this.coreVelY;
+      this.coreVelX += ax * dt;
+      this.coreVelY += ay * dt;
+      this.coreOffsetX = clamp(this.coreOffsetX + this.coreVelX * dt, -14, 14);
+      this.coreOffsetY = clamp(this.coreOffsetY + this.coreVelY * dt, -14, 14);
 
       const fade = dt * 5.5;
       this.frontFlare = Math.max(0, this.frontFlare - fade);
@@ -170,9 +204,14 @@
       this.sideFlare = Math.max(0, this.sideFlare - fade);
     }
 
-    /** Check whether the front shield arc covers `targetAngle`. */
+    /** Check whether the front shield (or twin shield during Dual Mode) covers `targetAngle`. */
     coversAngle(targetAngle, scale = 1.0) {
-      return OrbitalMath.angleDiff(this.angle, targetAngle) <= (this.widthRad * 0.5) * scale;
+      const half = (this.widthRad * 0.5) * scale;
+      if (OrbitalMath.angleDiff(this.angle, targetAngle) <= half) return true;
+      if (this.dualActive && OrbitalMath.angleDiff(OrbitalMath.oppositeAngle(this.angle), targetAngle) <= half) {
+        return true;
+      }
+      return false;
     }
 
     /**
@@ -234,7 +273,16 @@
         goodMs: Number(this.raw.goodMs) || DEFAULT_WINDOWS.goodMs,
         missMs: Number(this.raw.missMs) || DEFAULT_WINDOWS.missMs
       };
+      this.dualWindows = Array.isArray(this.raw.dualWindows) ? this.raw.dualWindows : [];
       this.notes = this._normalizeNotes(this.raw.notes || []);
+    }
+
+    isDualActiveAt(songTime) {
+      for (let i = 0; i < this.dualWindows.length; i++) {
+        const w = this.dualWindows[i];
+        if (songTime >= w.startTime && songTime <= w.endTime) return true;
+      }
+      return false;
     }
 
     _mapType(rawType) {
@@ -251,9 +299,15 @@
         if (!n || !Number.isFinite(n.time)) continue;
         const type = this._mapType(n.type);
         const angle = OrbitalMath.normalizeAngle(Number.isFinite(n.angle) ? n.angle : 0);
-        const endTime = type === 'hold' ? Math.max(n.time + 0.12, Number(n.endTime) || n.time + 0.45) : n.time;
+        const endTime = type === 'hold'
+          ? Math.max(n.time + 0.12, Number(n.endTime) || n.time + 0.45)
+          : (type === 'bounce' ? Math.max(n.time + 0.25, Number(n.reboundTime) || n.time + 0.5) : n.time);
         const endAngle = type === 'hold'
           ? OrbitalMath.normalizeAngle(Number.isFinite(n.endAngle) ? n.endAngle : angle)
+          : angle;
+        const reboundTime = type === 'bounce' ? endTime : n.time;
+        const reboundAngle = type === 'bounce'
+          ? OrbitalMath.normalizeAngle(Number.isFinite(n.reboundAngle) ? n.reboundAngle : angle)
           : angle;
         const dir = Number.isFinite(n.direction)
           ? (n.direction >= 0 ? (n.direction === 0 ? 1 : 1) : -1)
@@ -264,8 +318,10 @@
           type,
           time: n.time,
           endTime,
+          reboundTime,
           angle,
           endAngle,
+          reboundAngle,
           exitAngle: type === 'inverse' ? OrbitalMath.oppositeAngle(angle) : angle,
           direction: type === 'side' ? dir : 0,
           band: n.band || 'low',
@@ -282,6 +338,7 @@
         judged: false,
         hit: false,
         dodged: false,
+        bounceStage: 0,
         hitTicks: 0,
         lastTickTime: -1,
         judgment: null
@@ -434,6 +491,49 @@
         recoilMode: meta.recoilMode || 'front',
         justReadyOd,
         milestoneLabel
+      };
+    }
+
+    /** Record first impact of a 2-hit Bounce note without finalizing its id until rebound completes. */
+    recordBounceFirstHit(note, label, meta = {}) {
+      if (!note || note.judged || note.bounceStage !== 0 || this.judgedIds.has(note.id)) return null;
+      this.combo += 1;
+      if (this.combo > this.maxCombo) this.maxCombo = this.combo;
+
+      let basePts = 220;
+      let justReadyOd = false;
+      if (label === 'PERFECT+' || label === 'PERFECT') {
+        this.perfect += 1;
+        justReadyOd = this._addOverdrive(3.8);
+        this.hp = Math.min(this.maxHp, this.hp + 2.0);
+        if (label === 'PERFECT+') basePts = 250;
+      } else {
+        this.good += 1;
+        justReadyOd = this._addOverdrive(2.0);
+        basePts = 130;
+      }
+
+      const overMult = this.overdriveActive ? 2 : 1;
+      const comboMult = 1 + Math.min(1.0, Math.floor(this.combo / 14) * 0.1);
+      this.score += Math.round(basePts * comboMult * overMult);
+
+      if (Number.isFinite(meta.dtMs)) {
+        this.lastTimingErrorMs = Math.round(meta.dtMs);
+        this.timingSamples.push(this.lastTimingErrorMs);
+      }
+
+      return {
+        kind: 'bounce-rebound',
+        tier: label,
+        noteId: note.id,
+        noteType: 'bounce',
+        angle: Number.isFinite(meta.angle) ? meta.angle : note.angle,
+        reboundAngle: note.reboundAngle,
+        dtMs: Number.isFinite(meta.dtMs) ? Math.round(meta.dtMs) : 0,
+        subTag: 'BOUNCE!',
+        recoil: 8.0,
+        recoilMode: 'front',
+        justReadyOd
       };
     }
 
@@ -652,6 +752,9 @@
     /** Per-frame deterministic evaluation of all Beatblock note types. */
     update(notes, songTime, dtSec, paddle, judgment) {
       this.notesRef = notes;
+      if (this.chart && typeof this.chart.isDualActiveAt === 'function') {
+        paddle.dualActive = this.chart.isDualActiveAt(songTime);
+      }
       const events = [];
       const windows = judgment.windows;
       const goodSec = windows.goodMs / 1000;
@@ -660,6 +763,51 @@
       for (let i = 0; i < notes.length; i++) {
         const n = notes[i];
         if (n.judged) continue;
+
+        if (n.type === 'bounce') {
+          if (n.bounceStage === 0) {
+            if (songTime >= n.time - 0.006 && songTime <= n.time + goodSec && paddle.coversAngle(n.angle, 1.12)) {
+              const errSec = songTime - n.time;
+              const tier = judgment.classifyTiming(Math.abs(errSec * 1000));
+              paddle.triggerRecoil(8.0, n.angle, 'front');
+              const ev = judgment.recordBounceFirstHit(n, tier, { angle: n.angle, dtMs: errSec * 1000 });
+              n.bounceStage = 1;
+              n.hit = true;
+              if (ev) events.push(ev);
+              continue;
+            }
+            if (songTime > n.time + goodSec) {
+              n.bounceStage = 2;
+              const ev = judgment.recordMiss(n, { angle: n.angle, subTag: 'MISS BOUNCE' });
+              if (ev) events.push(ev);
+            }
+            continue;
+          }
+          if (n.bounceStage === 1) {
+            if (songTime >= n.reboundTime - 0.008 && songTime <= n.reboundTime + goodSec && paddle.coversAngle(n.reboundAngle, 1.14)) {
+              const errSec = songTime - n.reboundTime;
+              const tier = judgment.classifyTiming(Math.abs(errSec * 1000));
+              paddle.triggerRecoil(9.0, n.reboundAngle, 'front');
+              n.bounceStage = 2;
+              const ev = judgment.recordHit(n, tier, {
+                basePts: 380,
+                angle: n.reboundAngle,
+                dtMs: errSec * 1000,
+                subTag: 'BOUNCE x2!',
+                recoil: 9.0,
+                recoilMode: 'front'
+              });
+              if (ev) events.push(ev);
+              continue;
+            }
+            if (songTime > n.reboundTime + goodSec) {
+              n.bounceStage = 2;
+              const ev = judgment.recordMiss(n, { angle: n.reboundAngle, subTag: 'MISS REBOUND' });
+              if (ev) events.push(ev);
+            }
+            continue;
+          }
+        }
 
         if (n.type === 'block') {
           if (songTime >= n.time - 0.005 && songTime <= n.time + goodSec && paddle.coversAngle(n.angle, 1.08)) {
@@ -809,8 +957,10 @@
     DEG2RAD,
     RAD2DEG,
     ORBITAL_NOTE_TYPES,
+    BEATBLOCK_THEMES,
     DEFAULT_WINDOWS,
     clamp,
+    pickTheme,
     OrbitalMath,
     PaddlePhysics,
     OrbitalChartEngine,

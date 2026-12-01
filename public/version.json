@@ -1,14 +1,14 @@
 {
-  "version": "1.9.0",
+  "version": "2.0.0",
   "desktop": {
-    "version": "1.9.0",
+    "version": "2.0.0",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "AuraBeat v1.9.0: Rombak total mode Laptop ala Beatblock (Block, Hold, Inverse 180°, Side Slam, Mine Hazard, Paddle Recoil, Aura-Core hidup, HP/Shield, Manual Overdrive & Timing Graph)."
+    "notes": "AuraBeat v2.0.0: Mode Laptop Beatblock Pro (proporsi pusat rapat ala Beatblock, Bounce 2x pantul, Dual-Paddle Climax, kinetik pantulan blok, koreografi pola geometris & tema warna per lagu)."
   },
   "android": {
-    "versionCode": 16,
-    "versionName": "1.9.0",
+    "versionCode": 17,
+    "versionName": "2.0.0",
     "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
-    "notes": "AuraBeat v1.9.0: Rombak total mode Laptop ala Beatblock (Block, Hold, Inverse 180°, Side Slam, Mine Hazard, Paddle Recoil, Aura-Core hidup, HP/Shield, Manual Overdrive & Timing Graph)."
+    "notes": "AuraBeat v2.0.0: Mode Laptop Beatblock Pro (proporsi pusat rapat ala Beatblock, Bounce 2x pantul, Dual-Paddle Climax, kinetik pantulan blok, koreografi pola geometris & tema warna per lagu)."
   }
 }

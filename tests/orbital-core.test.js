@@ -281,8 +281,8 @@ test('09. Duplicate scoring guard, No-Fail mode vs Stage Failed & clean restart'
   assert.ok(summary.timingStats && Number.isFinite(summary.timingStats.avgOffsetMs));
 });
 
-// 10. BeatAnalyzer Orbital v11 Integration & Mine Fairness Audit
-test('10. BeatAnalyzer Orbital v11 Easy/Med/Hard & Mine spatial/temporal Fairness Audit', () => {
+// 10. BeatAnalyzer Orbital v12 Integration & Mine/Bounce/Dual Fairness Audit
+test('10. BeatAnalyzer Orbital v12 Easy/Med/Hard, Bounce/Dual choreography & Mine Fairness Audit', () => {
   const code = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'beat-analyzer.js'), 'utf8');
   const sandbox = {
     window: {},
@@ -315,23 +315,39 @@ test('10. BeatAnalyzer Orbital v11 Easy/Med/Hard & Mine spatial/temporal Fairnes
   for (const diff of ['easy', 'medium', 'hard']) {
     const chart = analyzer.generateOrbitalChart(features, diff);
     assert.strictEqual(chart.mode, 'orbital');
-    assert.strictEqual(chart.version, 11);
+    assert.strictEqual(chart.version, 12);
     assert.ok(chart.notes.length > 20, `${diff} must produce rich notes`);
+
+    const bounces = chart.notes.filter(n => n.type === 'bounce');
+    assert.ok(bounces.length >= 1, `${diff} must include Bounce rebound notes`);
 
     if (diff === 'easy') {
       const mines = chart.notes.filter(n => n.type === 'mine');
       const inverses = chart.notes.filter(n => n.type === 'inverse');
       assert.strictEqual(mines.length, 0, 'Easy must have 0 mines');
       assert.strictEqual(inverses.length, 0, 'Easy must have 0 inverses');
+      assert.strictEqual(chart.dualWindows.length, 0, 'Easy must have 0 dualWindows');
     } else {
-      // Mine Fairness Audit: no mine within 50° of nearby concurrent note OR inside hold window
+      assert.ok(Array.isArray(chart.dualWindows) && chart.dualWindows.length >= 1, `${diff} must include Dual-Paddle window`);
+      const inverses = chart.notes.filter(n => n.type === 'inverse');
+      for (const inv of inverses) {
+        for (const dw of chart.dualWindows) {
+          assert.ok(inv.time < dw.startTime - 0.25 || inv.time > dw.endTime + 0.25, 'inverse must never overlap dualWindow');
+        }
+      }
+
       const mines = chart.notes.filter(n => n.type === 'mine');
       assert.ok(mines.length >= 2, `${diff} must include Mine hazards`);
       for (const m of mines) {
+        for (const dw of chart.dualWindows) {
+          assert.ok(m.time < dw.startTime - 0.25 || m.time > dw.endTime + 0.25, 'mine must never spawn inside dualWindow');
+        }
         for (const other of chart.notes) {
           if (other.id === m.id || other.type === 'mine') continue;
           if (other.type === 'hold') {
             assert.ok(m.time < other.time - 0.20 || m.time > other.endTime + 0.20, 'mine must never overlap hold track');
+          } else if (other.type === 'bounce') {
+            assert.ok(m.time < other.time - 0.20 || m.time > other.reboundTime + 0.20, 'mine must never overlap bounce air time');
           } else if (Math.abs(m.time - other.time) <= 0.22) {
             const targetA = other.type === 'inverse' ? OrbitalMath.oppositeAngle(other.angle) : other.angle;
             assert.ok(OrbitalMath.angleDiff(m.angle, targetA) >= 50 * DEG2RAD, 'mine must maintain >=50 deg clearance');
@@ -348,6 +364,93 @@ test('10. BeatAnalyzer Orbital v11 Easy/Med/Hard & Mine spatial/temporal Fairnes
   assert.strictEqual(analyzer.generateMuseDashChart(features, 'medium').mode, 'musedash');
   assert.strictEqual(analyzer.generateRotaenoChart(features, 'medium').version, 10);
   assert.strictEqual(analyzer.generateDreamsChart(features, 'medium').laneCount, 6);
+});
+
+// 11. Beatblock 2-Hit Bounce Rebound Mechanic
+test('11. Bounce note handles 2-stage rebound catch and miss cases cleanly', () => {
+  const chart = new OrbitalChartEngine({
+    bpm: 120,
+    duration: 10,
+    paddleArcDeg: 58,
+    notes: [
+      { id: 1, type: 'bounce', time: 1.0, reboundTime: 1.5, angle: 0.0, reboundAngle: 0.8 },
+      { id: 2, type: 'bounce', time: 3.0, reboundTime: 3.5, angle: 0.0, reboundAngle: 0.8 },
+      { id: 3, type: 'bounce', time: 5.0, reboundTime: 5.5, angle: 0.0, reboundAngle: 0.8 }
+    ]
+  });
+  const notes = chart.cloneForRun();
+  const paddle = new PaddlePhysics({ paddleArcDeg: 58 });
+  const jg = new OrbitalJudgmentEngine(chart.windows);
+  const proc = new OrbitalNoteProcessor(chart);
+
+  // Note #1: Catch hit 1 at 0.0 -> bounceStage=1 (not yet judged), then move to 0.8 and catch rebound!
+  paddle.setAngle(0.0, 1 / 60, 1.0);
+  const ev1a = proc.update(notes, 1.0, 1 / 60, paddle, jg);
+  assert.strictEqual(ev1a.length, 1);
+  assert.strictEqual(ev1a[0].kind, 'bounce-rebound');
+  assert.strictEqual(notes[0].bounceStage, 1);
+  assert.strictEqual(notes[0].judged, false);
+
+  paddle.setAngle(0.8, 1 / 60, 1.5);
+  const ev1b = proc.update(notes, 1.5, 1 / 60, paddle, jg);
+  assert.strictEqual(ev1b.length, 1);
+  assert.strictEqual(ev1b[0].tier, 'PERFECT+');
+  assert.strictEqual(ev1b[0].subTag, 'BOUNCE x2!');
+  assert.strictEqual(notes[0].bounceStage, 2);
+  assert.strictEqual(notes[0].judged, true);
+
+  // Note #2: Catch hit 1, fail to move to reboundAngle -> MISS REBOUND
+  paddle.setAngle(0.0, 1 / 60, 3.0);
+  proc.update(notes, 3.0, 1 / 60, paddle, jg);
+  assert.strictEqual(notes[1].bounceStage, 1);
+  const ev2Miss = proc.update(notes, 3.68, 1 / 60, paddle, jg);
+  assert.strictEqual(ev2Miss[0].tier, 'MISS');
+  assert.strictEqual(ev2Miss[0].subTag, 'MISS REBOUND');
+  assert.strictEqual(notes[1].judged, true);
+
+  // Note #3: Miss hit 1 completely -> immediately judged MISS, skips rebound stage
+  paddle.setAngle(Math.PI, 1 / 60, 5.2);
+  const ev3Miss = proc.update(notes, 5.2, 1 / 60, paddle, jg);
+  assert.strictEqual(ev3Miss[0].tier, 'MISS');
+  assert.strictEqual(notes[2].bounceStage, 2);
+  assert.strictEqual(notes[2].judged, true);
+});
+
+// 12. Dual-Paddle Climax Mode, Directional Core Recoil & Beatblock Theme Picker
+test('12. Dual-Paddle catches symmetrical twins simultaneously & directional core recoil springs back', () => {
+  const chart = new OrbitalChartEngine({
+    bpm: 128,
+    duration: 10,
+    paddleArcDeg: 58,
+    dualWindows: [{ startTime: 0.8, endTime: 2.0 }],
+    notes: [
+      { id: 1, type: 'block', time: 1.0, angle: 0.0 },
+      { id: 2, type: 'block', time: 1.0, angle: Math.PI }
+    ]
+  });
+  const notes = chart.cloneForRun();
+  const paddle = new PaddlePhysics({ paddleArcDeg: 58 });
+  const jg = new OrbitalJudgmentEngine(chart.windows);
+  const proc = new OrbitalNoteProcessor(chart);
+
+  paddle.setAngle(0.0, 1 / 60, 1.0);
+  const evs = proc.update(notes, 1.0, 1 / 60, paddle, jg);
+  assert.strictEqual(paddle.dualActive, true);
+  assert.strictEqual(evs.length, 2, 'single aligned angle must catch BOTH twin blocks when dualActive=true');
+  assert.strictEqual(jg.combo, 2);
+
+  // Directional Core knockback check
+  paddle.reset(0);
+  paddle.triggerRecoil(10, 0, 'front');
+  paddle.stepRecoil(1 / 60);
+  assert.ok(paddle.coreOffsetX < -0.5, 'impact at angle 0 must push core slightly left (-X)');
+  for (let i = 0; i < 40; i++) paddle.stepRecoil(1 / 60);
+  assert.ok(Math.abs(paddle.coreOffsetX) < 0.5, 'core spring must return cleanly to center');
+
+  // Theme determinism check
+  const t1 = Core.pickTheme('song_alpha_128');
+  const t2 = Core.pickTheme('song_alpha_128');
+  assert.strictEqual(t1.name, t2.name);
 });
 
 const failedCount = results.filter(r => !r.ok).length;
