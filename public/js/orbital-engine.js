@@ -882,7 +882,7 @@
         if (n.judged) continue;
 
         if (n.type === 'bounce') {
-          if (n.bounceStage === 1 || (n.time - songTime <= this.approachSec)) {
+          if (n.bounceStage > 0 || (n.time - songTime <= this.approachSec)) {
             this._renderBounceTriangle(ctx, n, songTime);
           }
           continue;
@@ -983,23 +983,24 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
+      // Constant linear radial speed all the way from spawnR -> Cranky (r=0) -> exit orbitR
+      const totalDist = this.spawnR + this.orbitR;
+      const uCenter = this.orbitR / Math.max(1, totalDist);
       let px;
       let py;
-      if (u >= 0.24) {
-        const t1 = (u - 0.24) / 0.76;
-        const r = t1 * this.spawnR;
+      if (u >= uCenter) {
+        const r = ((u - uCenter) / Math.max(0.05, 1 - uCenter)) * this.spawnR;
         px = this.cx + Math.cos(n.angle) * r;
         py = this.cy + Math.sin(n.angle) * r;
       } else {
-        const t2 = (0.24 - u) / 0.24;
-        const r = t2 * this.orbitR;
+        const r = ((uCenter - u) / Math.max(0.05, uCenter)) * this.orbitR;
         px = this.cx + Math.cos(n.exitAngle) * r;
         py = this.cy + Math.sin(n.exitAngle) * r;
       }
 
       // Verified double-bordered Inverse Diamond with central dot
       ctx.translate(px, py);
-      ctx.rotate((u >= 0.24 ? n.angle : n.exitAngle) + Math.PI * 0.25);
+      ctx.rotate((u >= uCenter ? n.angle : n.exitAngle) + Math.PI * 0.25);
 
       ctx.fillStyle = this.theme.fg;
       ctx.strokeStyle = this.theme.stroke;
@@ -1018,12 +1019,38 @@
     }
 
     _renderBounceTriangle(ctx, n, songTime) {
+      const bounceList = Array.isArray(n.bounces) && n.bounces.length > 0
+        ? n.bounces
+        : [{ time: n.reboundTime, angle: n.reboundAngle }];
+      const stage = n.bounceStage || 0;
+      const hasMoreBounces = stage < bounceList.length;
+
       let x;
       let y;
       let rot;
       let fade = 1;
 
-      if (n.bounceStage === 0) {
+      const drawPreviewArc = (fromAngle, toAngle, alphaScale = 0.35) => {
+        ctx.save();
+        ctx.globalAlpha = fade * alphaScale;
+        ctx.setLineDash([4, 5]);
+        ctx.strokeStyle = this.theme.fg;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (let s = 0; s <= 10; s++) {
+          const p = s / 10;
+          const rp = this.orbitR + Math.sin(p * Math.PI) * (this.orbitR * 1.45);
+          const ap = OrbitalMath.lerpAngle(fromAngle, toAngle, p);
+          const px = this.cx + Math.cos(ap) * rp;
+          const py = this.cy + Math.sin(ap) * rp;
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+      };
+
+      if (stage === 0) {
         const u = (n.time - songTime) / this.approachSec;
         const curvedU = OrbitalMath.approachCurve(Math.max(-0.08, u));
         const r = this.orbitR + curvedU * (this.spawnR - this.orbitR);
@@ -1032,35 +1059,25 @@
         rot = n.angle + Math.PI; // pointing inward toward center
         fade = clamp((1.05 - u) * 3.0, 0.28, 1);
 
-        // Dotted parabolic rebound arc preview
-        ctx.save();
-        ctx.globalAlpha = fade * 0.35;
-        ctx.setLineDash([4, 5]);
-        ctx.strokeStyle = this.theme.fg;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        for (let s = 0; s <= 10; s++) {
-          const p = s / 10;
-          const rp = this.orbitR + Math.sin(p * Math.PI) * (this.orbitR * 1.45);
-          const ap = OrbitalMath.lerpAngle(n.angle, n.reboundAngle, p);
-          const px = this.cx + Math.cos(ap) * rp;
-          const py = this.cy + Math.sin(ap) * rp;
-          if (s === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.stroke();
-        ctx.restore();
+        drawPreviewArc(n.angle, bounceList[0].angle, 0.35);
       } else {
-        const airDur = Math.max(0.1, n.reboundTime - n.time);
-        const p = clamp((songTime - n.time) / airDur, 0, 1.05);
+        const fromT = stage === 1 ? n.time : bounceList[stage - 2].time;
+        const fromA = stage === 1 ? n.angle : bounceList[stage - 2].angle;
+        const toLanding = bounceList[Math.min(stage - 1, bounceList.length - 1)];
+        const airDur = Math.max(0.1, toLanding.time - fromT);
+        const p = clamp((songTime - fromT) / airDur, 0, 1.05);
         const r = this.orbitR + Math.sin(clamp(p, 0, 1) * Math.PI) * (this.orbitR * 1.45);
-        const ang = OrbitalMath.lerpAngle(n.angle, n.reboundAngle, clamp(p, 0, 1));
+        const ang = OrbitalMath.lerpAngle(fromA, toLanding.angle, clamp(p, 0, 1));
         x = this.cx + Math.cos(ang) * r;
         y = this.cy + Math.sin(ang) * r;
         rot = ang + p * Math.PI * 2;
+
+        if (hasMoreBounces) {
+          drawPreviewArc(toLanding.angle, bounceList[stage].angle, 0.28);
+        }
       }
 
-      // Verified equilateral Triangle with halo & central dot
+      // Verified equilateral Triangle: hollow ring when more bounces remain, solid dot on final hit
       ctx.save();
       ctx.globalAlpha = fade;
       ctx.translate(x, y);
@@ -1088,14 +1105,35 @@
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = this.theme.stroke;
-      ctx.beginPath();
-      ctx.arc(-2, 0, 2.8, 0, Math.PI * 2);
-      ctx.fill();
+      if (hasMoreBounces) {
+        ctx.strokeStyle = this.theme.stroke;
+        ctx.lineWidth = 2.1;
+        ctx.beginPath();
+        ctx.arc(-2, 0, 3.6, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = this.theme.stroke;
+        ctx.beginPath();
+        ctx.arc(-2, 0, 2.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
 
     _renderSideIBeam(ctx, x, y, n, fade) {
+      // Subtle tangential strike-zone tick on the orbit ring indicating approach side
+      if (this.sideMode === 'default') {
+        const dir = n.direction >= 0 ? 1 : -1;
+        ctx.save();
+        ctx.globalAlpha = fade * 0.55;
+        ctx.strokeStyle = this.theme.accent;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(this.cx, this.cy, this.orbitR, n.angle - dir * 0.28, n.angle);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       ctx.save();
       ctx.globalAlpha = fade;
       ctx.translate(x, y);
@@ -1193,7 +1231,7 @@
     }
 
     _renderHoldRibbon(ctx, n, songTime) {
-      const steps = 24;
+      const steps = 32;
       const span = Math.max(0.05, n.endTime - n.time);
 
       const tracePath = () => {
@@ -1205,7 +1243,7 @@
           if (sampleT < songTime) continue;
           const dt = sampleT - songTime;
           const r = this.orbitR + OrbitalMath.approachCurve(Math.max(0, dt / this.approachSec)) * (this.spawnR - this.orbitR);
-          const ang = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, u);
+          const ang = OrbitalMath.sampleRibbonAngle(n, sampleT);
           const px = this.cx + Math.cos(ang) * r;
           const py = this.cy + Math.sin(ang) * r;
           if (!started) {
@@ -1233,37 +1271,44 @@
       ctx.strokeStyle = n.hit ? this.theme.accent : this.theme.fg;
       ctx.stroke();
 
-      // Circular (·) caps on head and tail
-      const drawCap = (tSample, u) => {
+      // Circular (·) caps on active head, intermediate S-curve pivot joints & tail
+      const drawCap = (tSample, rad = 9.5) => {
         const dt = Math.max(0, tSample - songTime);
         const r = this.orbitR + OrbitalMath.approachCurve(dt / this.approachSec) * (this.spawnR - this.orbitR);
-        const ang = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, u);
+        const ang = OrbitalMath.sampleRibbonAngle(n, tSample);
         const cxC = this.cx + Math.cos(ang) * r;
         const cyC = this.cy + Math.sin(ang) * r;
         ctx.beginPath();
-        ctx.arc(cxC, cyC, 9.5, 0, Math.PI * 2);
+        ctx.arc(cxC, cyC, rad, 0, Math.PI * 2);
         ctx.fillStyle = this.theme.fg;
         ctx.fill();
-        ctx.lineWidth = 2.8;
+        ctx.lineWidth = 2.6;
         ctx.strokeStyle = this.theme.stroke;
         ctx.stroke();
 
         ctx.beginPath();
-        ctx.arc(cxC, cyC, 2.5, 0, Math.PI * 2);
+        ctx.arc(cxC, cyC, rad * 0.27, 0, Math.PI * 2);
         ctx.fillStyle = this.theme.stroke;
         ctx.fill();
       };
 
-      const curProg = songTime <= n.time ? 0 : clamp((songTime - n.time) / span, 0, 1);
-      drawCap(Math.max(n.time, songTime), curProg);
+      if (Array.isArray(n.segments) && n.segments.length > 1) {
+        for (let s = 0; s < n.segments.length - 1; s++) {
+          const jt = n.segments[s].endTime;
+          if (jt > songTime && jt - songTime <= this.approachSec * 1.15) {
+            drawCap(jt, 7.5);
+          }
+        }
+      }
+      drawCap(Math.max(n.time, songTime), 9.5);
       if (n.endTime - songTime <= this.approachSec * 1.15) {
-        drawCap(n.endTime, 1);
+        drawCap(n.endTime, 9.5);
       }
       ctx.restore();
     }
 
     _renderMineHoldRibbon(ctx, n, songTime) {
-      const steps = 24;
+      const steps = 32;
       const span = Math.max(0.05, n.endTime - n.time);
 
       const tracePath = () => {
@@ -1275,7 +1320,7 @@
           if (sampleT < songTime) continue;
           const dt = sampleT - songTime;
           const r = this.orbitR + OrbitalMath.approachCurve(Math.max(0, dt / this.approachSec)) * (this.spawnR - this.orbitR);
-          const ang = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, u);
+          const ang = OrbitalMath.sampleRibbonAngle(n, sampleT);
           const px = this.cx + Math.cos(ang) * r;
           const py = this.cy + Math.sin(ang) * r;
           if (!started) {
@@ -1311,18 +1356,25 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Spiky mine caps at active head and tail
-      const drawMineCap = (tSample, u) => {
+      // Spiky mine caps at active head, intermediate zig-zag bends & tail
+      const drawMineCap = (tSample) => {
         const dt = Math.max(0, tSample - songTime);
         const r = this.orbitR + OrbitalMath.approachCurve(dt / this.approachSec) * (this.spawnR - this.orbitR);
-        const ang = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, u);
+        const ang = OrbitalMath.sampleRibbonAngle(n, tSample);
         this._renderMine(ctx, this.cx + Math.cos(ang) * r, this.cy + Math.sin(ang) * r, ang, 1, songTime);
       };
 
-      const curProg = songTime <= n.time ? 0 : clamp((songTime - n.time) / span, 0, 1);
-      drawMineCap(Math.max(n.time, songTime), curProg);
+      if (Array.isArray(n.segments) && n.segments.length > 1) {
+        for (let s = 0; s < n.segments.length - 1; s++) {
+          const jt = n.segments[s].endTime;
+          if (jt > songTime && jt - songTime <= this.approachSec * 1.15) {
+            drawMineCap(jt);
+          }
+        }
+      }
+      drawMineCap(Math.max(n.time, songTime));
       if (n.endTime - songTime <= this.approachSec * 1.15) {
-        drawMineCap(n.endTime, 1);
+        drawMineCap(n.endTime);
       }
       ctx.restore();
     }

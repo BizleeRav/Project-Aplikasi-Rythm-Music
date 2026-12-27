@@ -6,8 +6,8 @@
 (function (global) {
   'use strict';
 
-  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v13';
-  const CACHE_PREFIX = 'aurabeat_chart_v13_';
+  const CACHE_INDEX_KEY = 'aurabeat_charts_index_v14';
+  const CACHE_PREFIX = 'aurabeat_chart_v14_';
   const MAX_CACHED_CHARTS = 40;
 
   const DIFFICULTY_PRESETS = {
@@ -485,52 +485,51 @@
     }
 
     /**
-     * Laptop Authentic Beatblock-Style Geometric Choreography Generator (v12)
-     * Cycles through distinct musical phrases:
-     *  - 'spiral'     : Smooth staircase rotation + Side slam accents
-     *  - 'pendulum'   : Alternating kick/snare swing geometry
-     *  - 'bounce'     : 2-hit parabolic rebound blocks (*BOP-boing-BOP!*)
-     *  - 'mineweave'  : Fair crimson mine dodging corridors (>= 54° safe clearance)
-     *  - 'inverseflip': Telegraphed 180° back-of-paddle catches
-     *  - 'pinwheel'   : Iconic interleaved Hold + MineHold pinwheel (4-arm Med / 6-arm Hard)
-     *  - 'dual'       : Climax Dual-Paddle symmetrical twin volleys (isolated from inverse/mine)
-     *  - 'triple'     : Hard Triple-Paddle (120°) symmetrical triple volleys
-     * Zero 'wave' notes -> 100% pure rotational Beatblock gameplay!
+     * Laptop Authentic Beatblock-Style Gameplay Choreography Generator (v14)
+     * 9 distinct playable phrase archetypes (ZERO 'wave' click notes):
+     *  - 'burst_snap'    : Stacked radial bursts (2-4 same-angle blocks) + crisp 90°/180° cardinal snaps
+     *  - 'staircase'     : Uniform angular steps reversing cleanly on bar boundaries
+     *  - 'scurve_hold'   : Multi-segment S-curve / zig-zag chained Holds (CW -> CCW -> CW)
+     *  - 'inverse_chain' : Consecutive Inverse Diamond streams stepping along an arc (Med/Hard)
+     *  - 'side_rhythm'   : Prep Block -> Side I-Beam edge-strike pairs (Med/Hard)
+     *  - 'bounce_rally'  : 2-hit & 3-hit Triangle Bounce rebound chains
+     *  - 'mine_corridor' : Narrowed paddle + Mine Ring Doorway, Flanking Mine Gate & Forced-Dodge Path Mine
+     *  - 'pinwheel'      : Iconic interleaved Hold + MineHold pinwheel (4-arm Med / 6-arm Hard)
+     *  - 'multi_volley' / 'triple_volley' : Symmetrical Dual (180°) & Triple (120°) bursts & snaps
      */
     generateOrbitalChart(features, difficulty = 'medium') {
       const preset = DIFFICULTY_PRESETS[difficulty] || DIFFICULTY_PRESETS.medium;
       const peaks = this._pickPeaks(features, difficulty);
       const { energy, fps } = features;
 
-      const sortedStrengths = peaks.map(p => p.strength).sort((a, b) => b - a);
-      const clickThresh = sortedStrengths[Math.max(0, Math.floor(sortedStrengths.length * 0.22) - 1)] || 999;
-
       const phraseCycle = difficulty === 'easy'
-        ? ['spiral', 'pendulum', 'holdflow', 'bounce']
+        ? ['burst_snap', 'staircase', 'scurve_hold', 'bounce_rally']
         : (difficulty === 'medium'
-          ? ['spiral', 'bounce', 'mineweave', 'inverseflip', 'pinwheel', 'dual', 'pendulum']
-          : ['spiral', 'pinwheel', 'bounce', 'mineweave', 'inverseflip', 'triple', 'dual']);
-      const phraseDur = clamp(features.beatPeriod * 6, 2.6, 4.4);
+          ? ['burst_snap', 'mine_corridor', 'scurve_hold', 'inverse_chain', 'bounce_rally', 'side_rhythm', 'pinwheel', 'multi_volley']
+          : ['burst_snap', 'mine_corridor', 'bounce_rally', 'inverse_chain', 'pinwheel', 'side_rhythm', 'scurve_hold', 'multi_volley', 'triple_volley']);
+      const phraseDur = clamp(features.beatPeriod * 6, 2.4, 3.8);
       const firstTime = peaks.length > 0 ? peaks[0].time : 0;
 
-      const maxStepRad = (preset.maxAngleStepDeg * Math.PI) / 180;
-      const minStepRad = (16 * Math.PI) / 180;
       const padArcDeg = difficulty === 'easy' ? 68 : (difficulty === 'medium' ? 60 : 52);
-      const mineSafeGapRad = ((difficulty === 'hard' ? 62 : 70) * Math.PI) / 180;
       const TWO_PI = Math.PI * 2;
+      const DEG2RAD = Math.PI / 180;
 
       let curAngle = -Math.PI * 0.5;
+      let prevAngle = curAngle;
       let spinDir = 1;
-      let prevBand = 'low';
+      let burstRemaining = 0;
+      let inverseRemaining = 0;
+      let sideStep = 0;
       let lastEndTime = -1;
-      let lastSideTime = -10;
-      let lastInverseTime = -10;
-      let lastBounceTime = -10;
-      let lastMineTime = -10;
-      let lastMineHoldTime = -10;
       let lastNoteTime = -10;
+      let lastBounceTime = -10;
+      let lastMineRingTime = -10;
+      let lastMineGateTime = -10;
+      let lastMineHoldTime = -10;
       let lastPhraseIdx = -1;
+      let phraseNoteCount = 0;
       let pinwheelDoneInPhrase = false;
+      let scurveDoneInPhrase = false;
       let lastSectionEmitTime = -999;
       let sectionCounter = 0;
 
@@ -540,10 +539,10 @@
       const sectionChanges = [{ time: 0, sectionIdx: 0 }];
       const cameraEvents = [];
 
-      const angDist = (a, b) => {
-        const d = Math.abs(((a - b) % TWO_PI + Math.PI * 3) % TWO_PI - Math.PI);
-        return d;
-      };
+      const round3 = (v) => Math.round(v * 1000) / 1000;
+      const normAng = (a) => ((a % TWO_PI) + TWO_PI * 4) % TWO_PI;
+      const snapTo45 = (a) => normAng(Math.round(a / (Math.PI * 0.25)) * (Math.PI * 0.25));
+      const angDist = (a, b) => Math.abs(((a - b) % TWO_PI + Math.PI * 3) % TWO_PI - Math.PI);
 
       const getModAt = (t) => {
         for (let m = paddleModifiers.length - 1; m >= 0; m--) {
@@ -559,26 +558,33 @@
 
       for (let i = 0; i < peaks.length; i++) {
         const pk = peaks[i];
-        if (pk.time < lastEndTime + 0.18) continue;
+        if (pk.time < lastEndTime + 0.16) continue;
 
         const phraseIdx = Math.floor(Math.max(0, pk.time - firstTime) / phraseDur);
         const phrase = phraseCycle[phraseIdx % phraseCycle.length];
 
         if (phraseIdx !== lastPhraseIdx) {
           lastPhraseIdx = phraseIdx;
+          phraseNoteCount = 0;
           pinwheelDoneInPhrase = false;
-          const modStart = Math.round(Math.max(0, pk.time - 0.14) * 1000) / 1000;
-          const modEnd = Math.round((pk.time + phraseDur * 0.86) * 1000) / 1000;
+          scurveDoneInPhrase = false;
+          burstRemaining = 0;
+          inverseRemaining = 0;
+          sideStep = 0;
+          spinDir *= (phraseIdx % 2 === 0 ? 1 : -1);
+
+          const modStart = round3(Math.max(0, pk.time - 0.16));
+          const modEnd = round3(pk.time + phraseDur * 0.88);
 
           if (difficulty !== 'easy') {
-            if (phrase === 'mineweave') {
+            if (phrase === 'mine_corridor') {
               paddleModifiers.push({
                 startTime: modStart,
                 endTime: modEnd,
                 paddleCount: 1,
-                arcDeg: difficulty === 'hard' ? 38 : 44
+                arcDeg: difficulty === 'hard' ? 36 : 44
               });
-            } else if (phrase === 'dual') {
+            } else if (phrase === 'multi_volley') {
               const arcDeg = difficulty === 'hard' ? 42 : 48;
               paddleModifiers.push({ startTime: modStart, endTime: modEnd, paddleCount: 2, arcDeg });
               dualWindows.push({ startTime: modStart, endTime: modEnd });
@@ -587,35 +593,31 @@
               const arcDeg = difficulty === 'hard' ? 36 : 46;
               paddleModifiers.push({ startTime: modStart, endTime: modEnd, paddleCount: pCount, arcDeg });
               dualWindows.push({ startTime: modStart, endTime: modEnd });
-            } else if (phrase === 'triple' && difficulty === 'hard') {
+            } else if (phrase === 'triple_volley' && difficulty === 'hard') {
               paddleModifiers.push({ startTime: modStart, endTime: modEnd, paddleCount: 3, arcDeg: 36 });
               dualWindows.push({ startTime: modStart, endTime: modEnd });
             }
           }
 
-          // Section Palette Changes every ~12-16s aligned to phrases
           if (pk.time - lastSectionEmitTime >= 11.5 && sectionCounter < 6) {
             if (phraseIdx > 0) {
               sectionCounter += 1;
               sectionChanges.push({
-                time: Math.round(Math.max(0, pk.time - 0.10) * 1000) / 1000,
+                time: round3(Math.max(0, pk.time - 0.10)),
                 sectionIdx: sectionCounter
               });
-              lastSectionEmitTime = pk.time;
-            } else {
-              lastSectionEmitTime = pk.time;
             }
+            lastSectionEmitTime = pk.time;
           }
 
-          // Subtle Beatblock camera zoom/pan pulses on pinwheel, dual, triple & climax phrases
-          if (phrase === 'pinwheel' || phrase === 'dual' || phrase === 'triple') {
+          if (phrase === 'pinwheel' || phrase === 'multi_volley' || phrase === 'triple_volley') {
             const sideSign = phraseIdx % 2 === 0 ? 1 : -1;
             cameraEvents.push({
               startTime: modStart,
               endTime: modEnd,
               zoom: phrase === 'pinwheel' ? 1.15 : 1.12,
               panX: sideSign * 14,
-              panY: (phrase === 'triple' ? -8 : 6)
+              panY: phrase === 'triple_volley' ? -8 : 6
             });
           }
         }
@@ -623,42 +625,29 @@
         const activeMod = getModAt(pk.time);
         const activePaddleCount = activeMod.paddleCount || 1;
         const activeMulti = activePaddleCount >= 2;
-
-        const dt = i > 0 ? (pk.time - peaks[i - 1].time) : 0.4;
         const band = pk.lowBand * 1.05 >= pk.highBand ? 'low' : 'high';
-        if (phrase === 'pendulum' && band !== prevBand) {
-          spinDir *= -1;
-        } else if (dt > 0.72 || (difficulty !== 'easy' && band !== prevBand && dt > features.beatPeriod * 0.6)) {
-          spinDir *= -1;
-        }
-        prevBand = band;
-
-        const isFastStream = dt <= features.beatPeriod * 0.6;
-        let stepRad = isFastStream
-          ? clamp((dt / features.beatPeriod) * 0.58, (20 * Math.PI) / 180, (34 * Math.PI) / 180)
-          : clamp((dt / 0.45) * maxStepRad * 0.65, minStepRad, maxStepRad);
-        if (phrase === 'pendulum') {
-          stepRad = clamp(stepRad * 1.35, (32 * Math.PI) / 180, (105 * Math.PI) / 180);
-        }
-        curAngle = (curAngle + spinDir * stepRad + TWO_PI * 2) % TWO_PI;
-        const angleRounded = Math.round(curAngle * 1000) / 1000;
-
         const nextPk = peaks[i + 1];
         const gapToNext = nextPk ? (nextPk.time - pk.time) : 1.5;
 
-        // 0. Iconic Beatblock Pinwheel (4-arm Medium / 6-arm Hard interleaved Hold + Mine Hold)
-        if (difficulty !== 'easy' && phrase === 'pinwheel' && !pinwheelDoneInPhrase && pk.time - lastNoteTime >= 0.25) {
+        prevAngle = curAngle;
+
+        // 1. Iconic Beatblock Pinwheel (4-arm Med / 6-arm Hard interleaved Hold + MineHold)
+        if (difficulty !== 'easy' && phrase === 'pinwheel' && !pinwheelDoneInPhrase && pk.time - lastNoteTime >= 0.22) {
           pinwheelDoneInPhrase = true;
           const arms = difficulty === 'hard' ? 3 : 2;
-          const pinDur = clamp(features.beatPeriod * 3.0, 1.15, 2.05);
-          const endTime = Math.round((pk.time + pinDur) * 1000) / 1000;
-          const angleDelta = Math.round((spinDir * clamp(pinDur * 1.15, 0.55, 1.45)) * 1000) / 1000;
-          const baseAng = angleRounded;
+          const pinDur = clamp(features.beatPeriod * 3.0, 1.15, 2.0);
+          const halfT = round3(pk.time + pinDur * 0.5);
+          const endTime = round3(pk.time + pinDur);
+          const sweep1 = round3(spinDir * clamp(pinDur * 0.68, 0.45, 0.95));
+          const sweep2 = difficulty === 'hard' ? round3(-sweep1 * 0.85) : round3(sweep1 * 0.9);
+          const totalDelta = round3(sweep1 + sweep2);
+          const baseAng = curAngle;
           const armStep = TWO_PI / arms;
 
           for (let k = 0; k < arms; k++) {
-            const hAng = Math.round(((baseAng + k * armStep) % TWO_PI) * 1000) / 1000;
-            const hEnd = Math.round(((hAng + angleDelta + TWO_PI * 4) % TWO_PI) * 1000) / 1000;
+            const hAng = round3(normAng(baseAng + k * armStep));
+            const hMid = round3(normAng(hAng + sweep1));
+            const hEnd = round3(normAng(hAng + totalDelta));
             notes.push({
               id: notes.length + 1,
               type: 'hold',
@@ -666,12 +655,17 @@
               endTime,
               angle: hAng,
               endAngle: hEnd,
-              angleDelta,
+              angleDelta: totalDelta,
+              segments: [
+                { startTime: pk.time, endTime: halfT, startAngle: hAng, angleDelta: sweep1 },
+                { startTime: halfT, endTime, startAngle: hMid, angleDelta: sweep2 }
+              ],
               pinwheel: true
             });
 
-            const mAng = Math.round(((baseAng + (k + 0.5) * armStep) % TWO_PI) * 1000) / 1000;
-            const mEnd = Math.round(((mAng + angleDelta + TWO_PI * 4) % TWO_PI) * 1000) / 1000;
+            const mAng = round3(normAng(baseAng + (k + 0.5) * armStep));
+            const mMid = round3(normAng(mAng + sweep1));
+            const mEnd = round3(normAng(mAng + totalDelta));
             notes.push({
               id: notes.length + 1,
               type: 'minehold',
@@ -679,30 +673,51 @@
               endTime,
               angle: mAng,
               endAngle: mEnd,
-              angleDelta,
+              angleDelta: totalDelta,
+              segments: [
+                { startTime: pk.time, endTime: halfT, startAngle: mAng, angleDelta: sweep1 },
+                { startTime: halfT, endTime, startAngle: mMid, angleDelta: sweep2 }
+              ],
               pinwheel: true
             });
           }
 
-          curAngle = (baseAng + angleDelta + TWO_PI * 4) % TWO_PI;
+          curAngle = normAng(baseAng + totalDelta);
           lastEndTime = endTime;
           lastNoteTime = endTime;
           lastMineHoldTime = endTime;
           continue;
         }
 
-        // 1. Curved & Multi-Turn Spiral Hold Track on sustained energy
-        if (preset.allowSlider && !activeMulti && phrase !== 'bounce' && gapToNext >= 0.52 && pk.energy > 0.030) {
-          const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.36 * fps));
-          if (energy[checkFrame] >= pk.energy * 0.58) {
-            const maxRib = phrase === 'holdflow' ? 2.15 : 1.45;
-            const ribDur = clamp(gapToNext - 0.16, 0.42, maxRib);
-            const endTime = Math.round((pk.time + ribDur) * 1000) / 1000;
-            const sweepLimit = ribDur >= 1.4 ? Math.PI * 1.85 : Math.PI * 1.35;
-            const rawDelta = clamp(ribDur * (phrase === 'holdflow' ? 2.25 : 1.65), 0.70, sweepLimit) * spinDir;
-            const angleDelta = Math.round(rawDelta * 1000) / 1000;
-            const endAngle = (curAngle + angleDelta + TWO_PI * 4) % TWO_PI;
-            curAngle = endAngle;
+        // 2. Multi-Segment S-Curve / Zig-Zag Chained Hold
+        if ((phrase === 'scurve_hold' && !scurveDoneInPhrase && !activeMulti) ||
+            (preset.allowSlider && !activeMulti && phrase !== 'bounce_rally' && phrase !== 'burst_snap' && phrase !== 'inverse_chain' && phrase !== 'side_rhythm' && gapToNext >= 0.62 && pk.energy > 0.032)) {
+          const checkFrame = Math.min(energy.length - 1, pk.frame + Math.round(0.32 * fps));
+          if (phrase === 'scurve_hold' || energy[checkFrame] >= pk.energy * 0.56) {
+            scurveDoneInPhrase = true;
+            const segCount = (phrase === 'scurve_hold' && difficulty !== 'easy') ? 3 : 2;
+            const segDur = clamp(features.beatPeriod * (difficulty === 'hard' ? 0.95 : 1.15), 0.36, 0.58);
+            const segments = [];
+            let sT = pk.time;
+            let sA = curAngle;
+            let sDir = spinDir;
+            for (let s = 0; s < segCount; s++) {
+              const sEnd = round3(sT + segDur);
+              const mag = (difficulty === 'easy' ? 58 : (difficulty === 'medium' ? 76 : 92)) * DEG2RAD;
+              const delta = round3(sDir * mag);
+              segments.push({
+                startTime: round3(sT),
+                endTime: sEnd,
+                startAngle: round3(sA),
+                angleDelta: delta
+              });
+              sT = sEnd;
+              sA = normAng(sA + delta);
+              sDir *= -1;
+            }
+            const endTime = segments[segments.length - 1].endTime;
+            const totalDelta = round3(segments.reduce((sum, seg) => sum + seg.angleDelta, 0));
+            curAngle = sA;
             lastEndTime = endTime;
             lastNoteTime = endTime;
 
@@ -711,216 +726,252 @@
               type: 'hold',
               time: pk.time,
               endTime,
-              angle: angleRounded,
-              endAngle: Math.round(endAngle * 1000) / 1000,
-              angleDelta
+              angle: round3(segments[0].startAngle),
+              endAngle: round3(sA),
+              angleDelta: totalDelta,
+              segments
             });
             continue;
           }
         }
 
-        // 2. Signature Beatblock 2-Hit Parabolic Bounce (Triangle!)
-        const minBounceGap = difficulty === 'easy' ? 2.5 : (difficulty === 'medium' ? 1.9 : 1.45);
-        if ((phrase === 'bounce' || (pk.strength >= clickThresh && i % 7 === 3)) &&
-            !activeMulti &&
-            pk.time - lastBounceTime >= minBounceGap &&
-            pk.time - lastNoteTime >= 0.20) {
-          const bounceAirSec = clamp(features.beatPeriod, 0.38, 0.64);
-          const reboundTime = Math.round((pk.time + bounceAirSec) * 1000) / 1000;
-          const shiftRad = difficulty === 'easy' ? 0 : (spinDir * ((difficulty === 'hard' ? 52 : 38) * Math.PI) / 180);
-          const reboundAngle = Math.round(((curAngle + shiftRad + TWO_PI) % TWO_PI) * 1000) / 1000;
-          curAngle = reboundAngle;
-          lastBounceTime = reboundTime;
-          lastEndTime = reboundTime;
-          lastNoteTime = reboundTime;
+        // 3. Multi-Hit Triangle Bounce Rally (2-hit Easy/Med, 3-hit Med/Hard!)
+        if (phrase === 'bounce_rally' && !activeMulti && pk.time - lastBounceTime >= (difficulty === 'hard' ? 1.4 : 1.9)) {
+          const hitCount = (difficulty === 'hard' || (difficulty === 'medium' && phraseNoteCount % 2 === 0)) ? 3 : 2;
+          const airStep = clamp(features.beatPeriod * (difficulty === 'hard' ? 0.72 : 0.95), 0.34, 0.58);
+          const startAng = snapTo45(curAngle);
+          const bounces = [];
+          let bT = pk.time;
+          let bA = startAng;
+          for (let b = 0; b < hitCount - 1; b++) {
+            bT = round3(bT + airStep);
+            const shiftDeg = difficulty === 'easy' ? 0 : (difficulty === 'medium' ? 45 : 67.5);
+            const dir = (b % 2 === 0 ? spinDir : -spinDir);
+            bA = normAng(bA + dir * shiftDeg * DEG2RAD);
+            bounces.push({ time: bT, angle: round3(bA) });
+          }
+
+          curAngle = bA;
+          lastBounceTime = bT;
+          lastEndTime = bT;
+          lastNoteTime = bT;
+          phraseNoteCount += 1;
 
           notes.push({
             id: notes.length + 1,
             type: 'bounce',
             time: pk.time,
-            reboundTime,
-            angle: angleRounded,
-            reboundAngle,
+            reboundTime: bounces[0].time,
+            angle: round3(startAng),
+            reboundAngle: bounces[0].angle,
+            bounces,
             band
           });
           continue;
         }
 
-        // 3. Symmetrical Dual / Triple-Paddle Volleys (isolated from inverse/mine)
-        if (activeMulti) {
+        // 4. Stacked Burst + Cardinal Snap (TRUE Beatblock feel!)
+        if (phrase === 'burst_snap') {
+          if (burstRemaining <= 0) {
+            // Crisp 90° or 180° cardinal snap to new angle
+            const snapDeg = (phraseNoteCount > 0 && phraseNoteCount % 2 === 0) ? 180 : 90;
+            curAngle = snapTo45(curAngle + spinDir * snapDeg * DEG2RAD);
+            burstRemaining = difficulty === 'easy' ? 2 : (difficulty === 'medium' ? 3 : 4);
+            phraseNoteCount += 1;
+          }
+          burstRemaining -= 1;
           lastNoteTime = pk.time;
-          const volleyStep = TWO_PI / activePaddleCount;
           notes.push({
             id: notes.length + 1,
             type: 'block',
             time: pk.time,
-            angle: angleRounded,
+            angle: round3(curAngle),
             band
           });
-          if (activePaddleCount === 3 || pk.strength >= clickThresh * 0.72 || i % 2 === 0) {
-            for (let k = 1; k < activePaddleCount; k++) {
-              notes.push({
-                id: notes.length + 1,
-                type: 'block',
-                time: pk.time,
-                angle: Math.round(((angleRounded + k * volleyStep) % TWO_PI) * 1000) / 1000,
-                band
-              });
-            }
+          continue;
+        }
+
+        // 5. Symmetrical Dual / Triple-Paddle Volleys (stacked burst & cardinal snap)
+        if (activeMulti) {
+          if (phraseNoteCount % 2 === 0) {
+            curAngle = snapTo45(curAngle + spinDir * (activePaddleCount === 3 ? 60 : 90) * DEG2RAD);
+          }
+          phraseNoteCount += 1;
+          lastNoteTime = pk.time;
+          const volleyStep = TWO_PI / activePaddleCount;
+          for (let k = 0; k < activePaddleCount; k++) {
+            notes.push({
+              id: notes.length + 1,
+              type: 'block',
+              time: pk.time,
+              angle: round3(normAng(curAngle + k * volleyStep)),
+              band
+            });
           }
           continue;
         }
 
-        // 4. Telegraphed 180-degree Inverse Diamond (Medium/Hard, isolated from multi-paddle)
-        const minInvGap = difficulty === 'hard' ? 2.1 : 3.0;
-        if (difficulty !== 'easy' &&
-            (phrase === 'inverseflip' || pk.strength >= clickThresh * 0.85) &&
-            pk.time - lastNoteTime >= 0.48 &&
-            gapToNext >= 0.44 &&
-            pk.time - lastInverseTime >= minInvGap) {
-          lastInverseTime = pk.time;
+        // 6. Inverse Diamond Chain (3-5 consecutive through-center diamonds!)
+        if (difficulty !== 'easy' && phrase === 'inverse_chain') {
+          if (inverseRemaining <= 0) {
+            inverseRemaining = difficulty === 'hard' ? 4 : 3;
+            curAngle = snapTo45(curAngle + Math.PI);
+            phraseNoteCount += 1;
+          } else {
+            curAngle = normAng(curAngle + spinDir * 35 * DEG2RAD);
+          }
+          inverseRemaining -= 1;
           lastNoteTime = pk.time;
-          const invSourceAngle = angleRounded;
-          curAngle = (invSourceAngle + Math.PI) % TWO_PI;
+          // Note: store incoming source angle; player catches at opposite side (curAngle + PI)
           notes.push({
             id: notes.length + 1,
             type: 'inverse',
             time: pk.time,
-            angle: invSourceAngle,
+            angle: round3(normAng(curAngle + Math.PI)),
             band
           });
           continue;
         }
 
-        // 5. Directional Side Note I-Beam (Medium / Hard)
-        const minSideGap = difficulty === 'hard' ? 1.35 : 2.1;
-        if (preset.allowClickAccent && pk.strength >= clickThresh && pk.time - lastSideTime >= minSideGap) {
-          lastSideTime = pk.time;
-          lastNoteTime = pk.time;
-          notes.push({
-            id: notes.length + 1,
-            type: 'side',
-            time: pk.time,
-            angle: angleRounded,
-            direction: spinDir
-          });
+        // 7. Side-Note Rhythm Pairs (Prep Block -> Side I-Beam edge-strike!)
+        if (difficulty !== 'easy' && phrase === 'side_rhythm') {
+          if (sideStep === 0) {
+            curAngle = snapTo45(curAngle + spinDir * 45 * DEG2RAD);
+            sideStep = 1;
+            lastNoteTime = pk.time;
+            notes.push({
+              id: notes.length + 1,
+              type: 'block',
+              time: pk.time,
+              angle: round3(curAngle),
+              band
+            });
+          } else {
+            const sideAngle = normAng(curAngle + spinDir * 52 * DEG2RAD);
+            sideStep = 0;
+            lastNoteTime = pk.time;
+            notes.push({
+              id: notes.length + 1,
+              type: 'side',
+              time: pk.time,
+              angle: round3(sideAngle),
+              direction: spinDir
+            });
+            curAngle = sideAngle;
+          }
+          phraseNoteCount += 1;
           continue;
         }
 
-        // 6. Standard Beatblock Square Block
-        lastNoteTime = pk.time;
-        notes.push({
-          id: notes.length + 1,
-          type: 'block',
-          time: pk.time,
-          angle: angleRounded,
-          band
-        });
+        // 8. Interactive Mine Corridor (Mine Ring Doorway + Flanking Mine Gate + Forced-Dodge Path Mine)
+        if (difficulty !== 'easy' && phrase === 'mine_corridor') {
+          const snapDeg = (phraseNoteCount % 2 === 0) ? 90 : 120;
+          curAngle = snapTo45(curAngle + spinDir * snapDeg * DEG2RAD);
+          lastNoteTime = pk.time;
+          notes.push({
+            id: notes.length + 1,
+            type: 'block',
+            time: pk.time,
+            angle: round3(curAngle),
+            band
+          });
 
-        // 7. Standalone Curved Mine Hold in mineweave (Med/Hard, opposite side, safe clearance)
-        const minMineHoldGap = difficulty === 'hard' ? 2.6 : 3.6;
-        if (difficulty !== 'easy' &&
-            phrase === 'mineweave' &&
-            !activeMulti &&
-            pk.time - lastMineHoldTime >= minMineHoldGap &&
-            gapToNext >= 0.35) {
-          const mhDur = clamp(features.beatPeriod * 1.6, 0.55, 1.05);
-          const mhStartAng = Math.round(((curAngle + Math.PI) % TWO_PI) * 1000) / 1000;
-          const mhDelta = Math.round((spinDir * 0.65) * 1000) / 1000;
-          const mhEndAng = Math.round(((mhStartAng + mhDelta + TWO_PI * 4) % TWO_PI) * 1000) / 1000;
-          if (angDist(mhStartAng, curAngle) >= (72 * Math.PI) / 180) {
+          const gateOffsetRad = (difficulty === 'hard' ? 52 : 60) * DEG2RAD;
+          if (phraseNoteCount === 0 && pk.time - lastMineRingTime >= 4.0) {
+            // Mine Ring leaving a clean open doorway centered on curAngle
+            lastMineRingTime = pk.time;
+            const ringCount = difficulty === 'hard' ? 7 : 6;
+            const doorHalfRad = gateOffsetRad;
+            for (let r = 0; r < ringCount; r++) {
+              const ma = normAng(curAngle + (r * TWO_PI) / ringCount);
+              if (angDist(ma, curAngle) < doorHalfRad) continue;
+              notes.push({
+                id: notes.length + 1,
+                type: 'mine',
+                time: pk.time,
+                angle: round3(ma)
+              });
+            }
+          } else if (pk.time - lastMineGateTime >= 1.1) {
+            // Flanking Mine Gate tightly framing the target block
+            lastMineGateTime = pk.time;
+            notes.push({
+              id: notes.length + 1,
+              type: 'mine',
+              time: pk.time,
+              angle: round3(normAng(curAngle + gateOffsetRad))
+            });
+            notes.push({
+              id: notes.length + 1,
+              type: 'mine',
+              time: pk.time,
+              angle: round3(normAng(curAngle - gateOffsetRad))
+            });
+          } else if (angDist(prevAngle, curAngle) >= 75 * DEG2RAD) {
+            // Forced-Dodge Path Mine right at the player's PREVIOUS angle!
+            notes.push({
+              id: notes.length + 1,
+              type: 'mine',
+              time: pk.time,
+              angle: round3(prevAngle)
+            });
+          }
+
+          // Occasional curved opposite-side minehold inside mine_corridor
+          if (pk.time - lastMineHoldTime >= (difficulty === 'hard' ? 3.2 : 4.2) && gapToNext >= 0.42) {
+            const mhDur = clamp(features.beatPeriod * 1.4, 0.5, 0.9);
+            const mhStart = normAng(curAngle + Math.PI);
+            const mhDelta = round3(spinDir * 0.72);
             lastMineHoldTime = pk.time + mhDur;
             notes.push({
               id: notes.length + 1,
               type: 'minehold',
               time: pk.time,
-              endTime: Math.round((pk.time + mhDur) * 1000) / 1000,
-              angle: mhStartAng,
-              endAngle: mhEndAng,
+              endTime: round3(pk.time + mhDur),
+              angle: round3(mhStart),
+              endAngle: round3(normAng(mhStart + mhDelta)),
               angleDelta: mhDelta
             });
-            continue;
           }
+
+          phraseNoteCount += 1;
+          continue;
         }
 
-        // 8. Fair Crimson Mine Hazard (never inside Easy or Multi-Paddle Windows)
-        const minMineGap = phrase === 'mineweave'
-          ? (difficulty === 'hard' ? 1.05 : 1.55)
-          : (difficulty === 'hard' ? 1.45 : 2.25);
-        if (difficulty !== 'easy' &&
-            pk.time - lastMineTime >= minMineGap &&
-            gapToNext >= 0.22) {
-          const mineAngle = (curAngle + Math.PI * (spinDir > 0 ? 0.82 : 1.18) + TWO_PI) % TWO_PI;
-          if (angDist(mineAngle, curAngle) >= mineSafeGapRad) {
-            lastMineTime = pk.time;
-            notes.push({
-              id: notes.length + 1,
-              type: 'mine',
-              time: pk.time,
-              angle: Math.round(mineAngle * 1000) / 1000
-            });
-          }
-        }
-      }
-
-      // Guarantee at least one iconic pinwheel on Medium/Hard songs >= 20s if peak phasing skipped it
-      if (difficulty !== 'easy' && features.duration >= 20 && !notes.some(n => n.type === 'minehold')) {
-        const anchorT = Math.round((features.duration * 0.42) * 1000) / 1000;
-        const arms = difficulty === 'hard' ? 3 : 2;
-        const pinDur = clamp(features.beatPeriod * 2.4, 1.0, 1.6);
-        const endT = Math.round((anchorT + pinDur) * 1000) / 1000;
-        const modStart = Math.round(Math.max(0, anchorT - 0.14) * 1000) / 1000;
-        const modEnd = Math.round((endT + 0.14) * 1000) / 1000;
-        const angleDelta = Math.round(0.95 * 1000) / 1000;
-        const armStep = TWO_PI / arms;
-
-        // Clear overlapping notes around synthetic pinwheel window
-        for (let j = notes.length - 1; j >= 0; j--) {
-          const nj = notes[j];
-          const spanEnd = nj.reboundTime || nj.endTime || nj.time;
-          if (nj.time <= modEnd && spanEnd >= modStart) {
-            notes.splice(j, 1);
-          }
-        }
-        paddleModifiers.push({
-          startTime: modStart,
-          endTime: modEnd,
-          paddleCount: arms,
-          arcDeg: difficulty === 'hard' ? 36 : 46
+        // 9. Crisp Staircase Default (uniform 35°/45° steps reversing on bar boundaries)
+        const stepDeg = difficulty === 'easy' ? 30 : 45;
+        if (phraseNoteCount > 0 && phraseNoteCount % 4 === 0) spinDir *= -1;
+        curAngle = normAng(curAngle + spinDir * stepDeg * DEG2RAD);
+        phraseNoteCount += 1;
+        lastNoteTime = pk.time;
+        notes.push({
+          id: notes.length + 1,
+          type: 'block',
+          time: pk.time,
+          angle: round3(curAngle),
+          band
         });
-        dualWindows.push({ startTime: modStart, endTime: modEnd });
-        for (let k = 0; k < arms; k++) {
-          const hAng = Math.round(((-Math.PI * 0.5 + k * armStep + TWO_PI) % TWO_PI) * 1000) / 1000;
-          const mAng = Math.round(((-Math.PI * 0.5 + (k + 0.5) * armStep + TWO_PI) % TWO_PI) * 1000) / 1000;
-          notes.push({
-            id: notes.length + 1,
-            type: 'hold',
-            time: anchorT,
-            endTime: endT,
-            angle: hAng,
-            endAngle: Math.round(((hAng + angleDelta + TWO_PI) % TWO_PI) * 1000) / 1000,
-            angleDelta,
-            pinwheel: true
-          });
-          notes.push({
-            id: notes.length + 1,
-            type: 'minehold',
-            time: anchorT,
-            endTime: endT,
-            angle: mAng,
-            endAngle: Math.round(((mAng + angleDelta + TWO_PI) % TWO_PI) * 1000) / 1000,
-            angleDelta,
-            pinwheel: true
-          });
-        }
       }
 
-      // Final Fairness Pass: strip unsafe mines/mineholds and ensure zero inverse inside multi-paddle windows
+      // Final Dynamic Fairness Pass (relative to active narrowed paddle width!)
       notes.sort((a, b) => a.time - b.time);
       paddleModifiers.sort((a, b) => a.startTime - b.startTime);
       dualWindows.sort((a, b) => a.startTime - b.startTime);
-      const minClearRad = (52 * Math.PI) / 180;
       const fairNotes = [];
+
+      const getHoldAngleAt = (hNote, t) => {
+        if (Array.isArray(hNote.segments) && hNote.segments.length > 0) {
+          for (let s = 0; s < hNote.segments.length; s++) {
+            const seg = hNote.segments[s];
+            if (t <= seg.endTime || s === hNote.segments.length - 1) {
+              const p = clamp((t - seg.startTime) / Math.max(0.02, seg.endTime - seg.startTime), 0, 1);
+              return normAng(seg.startAngle + seg.angleDelta * p);
+            }
+          }
+        }
+        const p = clamp((t - hNote.time) / Math.max(0.05, (hNote.endTime || hNote.time) - hNote.time), 0, 1);
+        return normAng(hNote.angle + (hNote.angleDelta || 0) * p);
+      };
 
       for (let i = 0; i < notes.length; i++) {
         const n = notes[i];
@@ -930,26 +981,42 @@
         if (n.type === 'mine' || (n.type === 'minehold' && !n.pinwheel)) {
           if (inMultiBuffer(n.time) || (n.endTime && inMultiBuffer(n.endTime))) continue;
           const nEnd = n.endTime || n.time;
+          const activeMod = getModAt(n.time);
+          const minClearRad = (activeMod.arcDeg * 0.5 + 14) * DEG2RAD;
           let unsafe = false;
+
           for (let j = 0; j < notes.length; j++) {
             if (i === j) continue;
             const other = notes[j];
             if (other.type === 'mine' || other.type === 'minehold') continue;
-            if (other.type === 'hold' && n.time <= other.endTime + 0.22 && nEnd >= other.time - 0.22) {
-              unsafe = true;
-              break;
+
+            if (other.type === 'hold') {
+              if (n.time <= other.endTime + 0.22 && nEnd >= other.time - 0.22) {
+                unsafe = true;
+                break;
+              }
+              continue;
             }
-            if (other.type === 'bounce' && n.time <= other.reboundTime + 0.22 && nEnd >= other.time - 0.22) {
-              unsafe = true;
-              break;
+
+            if (other.type === 'bounce') {
+              const bEnd = other.bounces && other.bounces.length > 0
+                ? other.bounces[other.bounces.length - 1].time
+                : (other.reboundTime || other.time);
+              if (n.time <= bEnd + 0.20 && nEnd >= other.time - 0.20) {
+                unsafe = true;
+                break;
+              }
+              continue;
             }
-            if (n.time <= (other.endTime || other.time) + 0.25 && nEnd >= other.time - 0.25) {
+
+            if (n.time <= other.time + 0.20 && nEnd >= other.time - 0.20) {
               const targetA = other.type === 'inverse'
-                ? ((other.angle + Math.PI) % TWO_PI)
+                ? normAng(other.angle + Math.PI)
                 : other.angle;
-              const checkStart = angDist(n.angle, targetA) < minClearRad;
-              const checkEnd = n.type === 'minehold' && angDist(n.endAngle, targetA) < minClearRad;
-              if (checkStart || checkEnd) {
+              const mineAngAtOther = n.type === 'minehold'
+                ? getHoldAngleAt(n, other.time)
+                : n.angle;
+              if (angDist(mineAngAtOther, targetA) < minClearRad) {
                 unsafe = true;
                 break;
               }
@@ -964,7 +1031,7 @@
 
       return {
         mode: 'orbital',
-        version: 13,
+        version: 14,
         difficulty,
         bpm: features.bpm,
         beatOffset: features.beatOffset,

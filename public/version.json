@@ -1,14 +1,14 @@
 {
-  "version": "2.1.0",
+  "version": "2.2.0",
   "desktop": {
-    "version": "2.1.0",
+    "version": "2.2.0",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "Beatblock Authentic Overhaul: 100% rotasi murni, Mine Hold, Pinwheel 6-lengan, Triple Paddle, visual 2-warna & hit-ring"
+    "notes": "Beatblock Authentic Gameplay v2.2: laju not linear, pola burst/snap, rantai Inverse, Hold S-Curve, Bounce 3x, Mine Ring/Gate & Side Edge-Strike"
   },
   "android": {
-    "versionCode": 20,
-    "versionName": "2.1.0",
+    "versionCode": 21,
+    "versionName": "2.2.0",
     "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
-    "notes": "Beatblock Authentic Overhaul: 100% rotasi murni, Mine Hold, Pinwheel 6-lengan, Triple Paddle, visual 2-warna & hit-ring"
+    "notes": "Beatblock Authentic Gameplay v2.2: laju not linear, pola burst/snap, rantai Inverse, Hold S-Curve, Bounce 3x, Mine Ring/Gate & Side Edge-Strike"
   }
 }

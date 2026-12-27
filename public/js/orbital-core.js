@@ -197,11 +197,29 @@
       return OrbitalMath.normalizeAngle(startAngle + angleDelta * clamp(prog, 0, 1));
     },
 
-    /** Non-linear Beatblock-style ease-in approach curve so incoming blocks punch onto the ring. */
+    /** Sample multi-segment S-curve/zig-zag or single-segment ribbon angle at `songTime`. */
+    sampleRibbonAngle(note, songTime) {
+      if (!note) return 0;
+      if (Array.isArray(note.segments) && note.segments.length > 0) {
+        const segs = note.segments;
+        for (let i = 0; i < segs.length; i++) {
+          const seg = segs[i];
+          if (songTime <= seg.endTime || i === segs.length - 1) {
+            const span = Math.max(0.02, seg.endTime - seg.startTime);
+            const p = clamp((songTime - seg.startTime) / span, 0, 1);
+            return OrbitalMath.sampleSweepAngle(seg.startAngle, seg.angleDelta, p);
+          }
+        }
+      }
+      const span = Math.max(0.05, (note.endTime || note.time) - note.time);
+      const prog = clamp((songTime - note.time) / span, 0, 1);
+      return OrbitalMath.sampleSweepAngle(note.angle || 0, note.angleDelta || 0, prog);
+    },
+
+    /** True linear radial approach so note spacing directly matches musical beat subdivisions. */
     approachCurve(u) {
       if (!Number.isFinite(u)) return 0;
-      if (u <= 0) return u;
-      return Math.pow(clamp(u, 0, 1.5), 1.18);
+      return clamp(u, -0.25, 1.5);
     }
   });
 
@@ -382,8 +400,38 @@
         return false;
       };
 
+      const minDistFromAnyPaddle = (primaryAngle) => {
+        let best = Math.PI;
+        for (let k = 0; k < count; k++) {
+          const a = k === 0 ? primaryAngle : OrbitalMath.normalizeAngle(primaryAngle + k * step);
+          const d = OrbitalMath.angleDiff(a, targetAngle);
+          if (d < best) best = d;
+        }
+        return best;
+      };
+
       const tEnd = Number.isFinite(nowTime) ? nowTime : 0;
       const tStart = tEnd - Math.max(0.04, windowSec);
+
+      // Authentic Beatblock edge-strike (default mode): must approach from outside the flat paddle center
+      let sweptFromOutside = isLenient;
+      if (!isLenient) {
+        const flatCenterRad = this.widthRad * 0.24;
+        for (let i = this.sweepHistory.length - 1; i >= 0; i--) {
+          const h = this.sweepHistory[i];
+          if (h.t < tStart - 0.08) break;
+          if (minDistFromAnyPaddle(h.angle) > flatCenterRad) {
+            sweptFromOutside = true;
+            break;
+          }
+        }
+        if (!sweptFromOutside && Math.abs(OrbitalMath.shortestDiff(this.prevAngle, this.angle)) >= 0.08) {
+          if (Math.abs(this.angularVelocity) >= effMinVel) {
+            sweptFromOutside = true;
+          }
+        }
+        if (!sweptFromOutside) return false;
+      }
 
       for (let i = this.sweepHistory.length - 1; i >= 0; i--) {
         const h = this.sweepHistory[i];
@@ -499,20 +547,65 @@
         const type = this._mapType(n.type);
         const isRibbon = type === 'hold' || type === 'minehold';
         const angle = OrbitalMath.normalizeAngle(Number.isFinite(n.angle) ? n.angle : 0);
+
+        let segments = null;
+        if (isRibbon && Array.isArray(n.segments) && n.segments.length > 0) {
+          segments = [];
+          let curT = n.time;
+          let curA = angle;
+          for (let s = 0; s < n.segments.length; s++) {
+            const seg = n.segments[s];
+            const sStart = Number.isFinite(seg.startTime) ? seg.startTime : curT;
+            const sEnd = Math.max(sStart + 0.06, Number.isFinite(seg.endTime) ? seg.endTime : sStart + 0.35);
+            const sStartA = Number.isFinite(seg.startAngle) ? OrbitalMath.normalizeAngle(seg.startAngle) : curA;
+            const sDelta = Number.isFinite(seg.angleDelta)
+              ? seg.angleDelta
+              : (Number.isFinite(seg.endAngle) ? OrbitalMath.shortestDiff(sStartA, seg.endAngle) : 0);
+            segments.push({
+              startTime: sStart,
+              endTime: sEnd,
+              startAngle: sStartA,
+              angleDelta: sDelta,
+              endAngle: OrbitalMath.sampleSweepAngle(sStartA, sDelta, 1)
+            });
+            curT = sEnd;
+            curA = OrbitalMath.sampleSweepAngle(sStartA, sDelta, 1);
+          }
+        }
+
+        let bounces = null;
+        if (type === 'bounce') {
+          if (Array.isArray(n.bounces) && n.bounces.length > 0) {
+            bounces = [];
+            let prevT = n.time;
+            for (let b = 0; b < n.bounces.length; b++) {
+              const bd = n.bounces[b];
+              const bt = Math.max(prevT + 0.22, Number(bd.time) || prevT + 0.45);
+              const ba = OrbitalMath.normalizeAngle(Number.isFinite(bd.angle) ? bd.angle : angle);
+              bounces.push({ time: bt, angle: ba });
+              prevT = bt;
+            }
+          } else {
+            const rT = Math.max(n.time + 0.25, Number(n.reboundTime) || n.time + 0.5);
+            const rA = OrbitalMath.normalizeAngle(Number.isFinite(n.reboundAngle) ? n.reboundAngle : angle);
+            bounces = [{ time: rT, angle: rA }];
+          }
+        }
+
         const endTime = isRibbon
-          ? Math.max(n.time + 0.12, Number(n.endTime) || n.time + 0.45)
-          : (type === 'bounce' ? Math.max(n.time + 0.25, Number(n.reboundTime) || n.time + 0.5) : n.time);
+          ? (segments ? segments[segments.length - 1].endTime : Math.max(n.time + 0.12, Number(n.endTime) || n.time + 0.45))
+          : (type === 'bounce' ? bounces[bounces.length - 1].time : n.time);
         const rawEndAngle = Number.isFinite(n.endAngle) ? n.endAngle : angle;
         const angleDelta = isRibbon
-          ? (Number.isFinite(n.angleDelta) ? n.angleDelta : OrbitalMath.shortestDiff(angle, rawEndAngle))
+          ? (segments
+            ? segments.reduce((sum, seg) => sum + seg.angleDelta, 0)
+            : (Number.isFinite(n.angleDelta) ? n.angleDelta : OrbitalMath.shortestDiff(angle, rawEndAngle)))
           : 0;
         const endAngle = isRibbon
-          ? OrbitalMath.sampleSweepAngle(angle, angleDelta, 1)
+          ? (segments ? segments[segments.length - 1].endAngle : OrbitalMath.sampleSweepAngle(angle, angleDelta, 1))
           : angle;
-        const reboundTime = type === 'bounce' ? endTime : n.time;
-        const reboundAngle = type === 'bounce'
-          ? OrbitalMath.normalizeAngle(Number.isFinite(n.reboundAngle) ? n.reboundAngle : angle)
-          : angle;
+        const reboundTime = type === 'bounce' ? bounces[0].time : n.time;
+        const reboundAngle = type === 'bounce' ? bounces[0].angle : angle;
         const dir = Number.isFinite(n.direction)
           ? (n.direction >= 0 ? (n.direction === 0 ? 1 : 1) : -1)
           : (i % 2 === 0 ? 1 : -1);
@@ -526,7 +619,9 @@
           angle,
           endAngle,
           angleDelta,
+          segments,
           reboundAngle,
+          bounces,
           exitAngle: type === 'inverse' ? OrbitalMath.oppositeAngle(angle) : angle,
           direction: type === 'side' ? dir : 0,
           band: n.band || 'low',
@@ -701,9 +796,11 @@
       };
     }
 
-    /** Record first impact of a 2-hit Bounce note without finalizing its id until rebound completes. */
+    /** Record an intermediate impact of a 2-hit or 3-hit Bounce note without finalizing its id. */
     recordBounceFirstHit(note, label, meta = {}) {
-      if (!note || note.judged || note.bounceStage !== 0 || this.judgedIds.has(note.id)) return null;
+      const stageIdx = Number.isFinite(meta.stageIndex) ? meta.stageIndex : note.bounceStage;
+      const totalRebounds = Array.isArray(note?.bounces) ? note.bounces.length : 1;
+      if (!note || note.judged || stageIdx >= totalRebounds || this.judgedIds.has(note.id)) return null;
       this.combo += 1;
       if (this.combo > this.maxCombo) this.maxCombo = this.combo;
 
@@ -711,12 +808,12 @@
       let justReadyOd = false;
       if (label === 'PERFECT+' || label === 'PERFECT') {
         this.perfect += 1;
-        justReadyOd = this._addOverdrive(3.8);
+        justReadyOd = this._addOverdrive(3.6);
         this.hp = Math.min(this.maxHp, this.hp + 2.0);
         if (label === 'PERFECT+') basePts = 250;
       } else {
         this.good += 1;
-        justReadyOd = this._addOverdrive(2.0);
+        justReadyOd = this._addOverdrive(1.8);
         basePts = 130;
       }
 
@@ -729,15 +826,19 @@
         this.timingSamples.push(this.lastTimingErrorMs);
       }
 
+      const nextStage = stageIdx + 1;
+      const nextAngle = Number.isFinite(meta.nextAngle) ? meta.nextAngle : note.reboundAngle;
       return {
         kind: 'bounce-rebound',
         tier: label,
         noteId: note.id,
         noteType: 'bounce',
+        bounceStage: nextStage,
         angle: Number.isFinite(meta.angle) ? meta.angle : note.angle,
-        reboundAngle: note.reboundAngle,
+        reboundAngle: nextAngle,
+        nextAngle,
         dtMs: Number.isFinite(meta.dtMs) ? Math.round(meta.dtMs) : 0,
-        subTag: 'BOUNCE!',
+        subTag: nextStage === 1 ? 'BOUNCE!' : `BOUNCE ${nextStage + 1}!`,
         recoil: 8.0,
         recoilMode: 'front',
         justReadyOd
@@ -976,48 +1077,57 @@
         if (n.judged) continue;
 
         if (n.type === 'bounce') {
-          if (n.bounceStage === 0) {
-            if (songTime >= n.time - 0.006 && songTime <= n.time + goodSec && paddle.coversAngle(n.angle, 1.12)) {
-              const errSec = songTime - n.time;
+          const bounceList = Array.isArray(n.bounces) && n.bounces.length > 0
+            ? n.bounces
+            : [{ time: n.reboundTime, angle: n.reboundAngle }];
+          const totalStages = 1 + bounceList.length;
+          const stage = n.bounceStage;
+          if (stage < totalStages) {
+            const targetTime = stage === 0 ? n.time : bounceList[stage - 1].time;
+            const targetAngle = stage === 0 ? n.angle : bounceList[stage - 1].angle;
+            const hitScale = stage === 0 ? 1.12 : 1.14;
+            const leadTol = stage === 0 ? 0.006 : 0.008;
+
+            if (songTime >= targetTime - leadTol && songTime <= targetTime + goodSec && paddle.coversAngle(targetAngle, hitScale)) {
+              const errSec = songTime - targetTime;
               const tier = judgment.classifyTiming(Math.abs(errSec * 1000));
-              paddle.triggerRecoil(8.0, n.angle, 'front');
-              const ev = judgment.recordBounceFirstHit(n, tier, { angle: n.angle, dtMs: errSec * 1000 });
-              n.bounceStage = 1;
-              n.hit = true;
-              if (ev) events.push(ev);
+              if (stage < totalStages - 1) {
+                const nextLanding = bounceList[stage];
+                paddle.triggerRecoil(8.0, targetAngle, 'front');
+                const ev = judgment.recordBounceFirstHit(n, tier, {
+                  stageIndex: stage,
+                  angle: targetAngle,
+                  nextAngle: nextLanding.angle,
+                  dtMs: errSec * 1000
+                });
+                n.bounceStage = stage + 1;
+                n.hit = true;
+                if (ev) events.push(ev);
+              } else {
+                paddle.triggerRecoil(9.0, targetAngle, 'front');
+                n.bounceStage = totalStages;
+                const ev = judgment.recordHit(n, tier, {
+                  basePts: totalStages >= 3 ? 420 : 380,
+                  angle: targetAngle,
+                  dtMs: errSec * 1000,
+                  subTag: totalStages >= 3 ? 'BOUNCE x3!' : 'BOUNCE x2!',
+                  recoil: 9.0,
+                  recoilMode: 'front'
+                });
+                if (ev) events.push(ev);
+              }
               continue;
             }
-            if (songTime > n.time + goodSec) {
-              n.bounceStage = 2;
-              const ev = judgment.recordMiss(n, { angle: n.angle, subTag: 'MISS BOUNCE' });
-              if (ev) events.push(ev);
-            }
-            continue;
-          }
-          if (n.bounceStage === 1) {
-            if (songTime >= n.reboundTime - 0.008 && songTime <= n.reboundTime + goodSec && paddle.coversAngle(n.reboundAngle, 1.14)) {
-              const errSec = songTime - n.reboundTime;
-              const tier = judgment.classifyTiming(Math.abs(errSec * 1000));
-              paddle.triggerRecoil(9.0, n.reboundAngle, 'front');
-              n.bounceStage = 2;
-              const ev = judgment.recordHit(n, tier, {
-                basePts: 380,
-                angle: n.reboundAngle,
-                dtMs: errSec * 1000,
-                subTag: 'BOUNCE x2!',
-                recoil: 9.0,
-                recoilMode: 'front'
+            if (songTime > targetTime + goodSec) {
+              n.bounceStage = totalStages;
+              const ev = judgment.recordMiss(n, {
+                angle: targetAngle,
+                subTag: stage === 0 ? 'MISS BOUNCE' : 'MISS REBOUND'
               });
               if (ev) events.push(ev);
-              continue;
             }
-            if (songTime > n.reboundTime + goodSec) {
-              n.bounceStage = 2;
-              const ev = judgment.recordMiss(n, { angle: n.reboundAngle, subTag: 'MISS REBOUND' });
-              if (ev) events.push(ev);
-            }
-            continue;
           }
+          continue;
         }
 
         if (n.type === 'block') {
@@ -1115,10 +1225,9 @@
         }
 
         if (n.type === 'minehold') {
-          const endAng = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, 1);
+          const endAng = OrbitalMath.sampleRibbonAngle(n, n.endTime);
           if (songTime >= n.time && songTime <= n.endTime) {
-            const prog = clamp((songTime - n.time) / Math.max(0.05, n.endTime - n.time), 0, 1);
-            const curAng = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, prog);
+            const curAng = OrbitalMath.sampleRibbonAngle(n, songTime);
             if (!n.hit && paddle.coversAngle(curAng, 0.72)) {
               n.hit = true;
               n.lastHitTime = songTime;
@@ -1142,10 +1251,9 @@
         }
 
         if (n.type === 'hold') {
-          const endAng = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, 1);
+          const endAng = OrbitalMath.sampleRibbonAngle(n, n.endTime);
           if (songTime >= n.time && songTime <= n.endTime) {
-            const prog = clamp((songTime - n.time) / Math.max(0.05, n.endTime - n.time), 0, 1);
-            const curAng = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, prog);
+            const curAng = OrbitalMath.sampleRibbonAngle(n, songTime);
             if (paddle.coversAngle(curAng, 1.18)) {
               n.hit = true;
               if (songTime - n.lastTickTime >= 0.115) {
