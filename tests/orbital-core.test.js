@@ -281,8 +281,8 @@ test('09. Duplicate scoring guard, No-Fail mode vs Stage Failed & clean restart'
   assert.ok(summary.timingStats && Number.isFinite(summary.timingStats.avgOffsetMs));
 });
 
-// 10. BeatAnalyzer Orbital v12 Integration & Mine/Bounce/Dual Fairness Audit
-test('10. BeatAnalyzer Orbital v12 Easy/Med/Hard, Bounce/Dual choreography & Mine Fairness Audit', () => {
+// 10. BeatAnalyzer Orbital v13 Integration & Multi-Paddle/Pinwheel/MineHold Fairness Audit
+test('10. BeatAnalyzer Orbital v13 Easy/Med/Hard, Zero Waves, Pinwheel/MineHold/Triple & Fairness Audit', () => {
   const code = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'beat-analyzer.js'), 'utf8');
   const sandbox = {
     window: {},
@@ -315,40 +315,57 @@ test('10. BeatAnalyzer Orbital v12 Easy/Med/Hard, Bounce/Dual choreography & Min
   for (const diff of ['easy', 'medium', 'hard']) {
     const chart = analyzer.generateOrbitalChart(features, diff);
     assert.strictEqual(chart.mode, 'orbital');
-    assert.strictEqual(chart.version, 12);
+    assert.strictEqual(chart.version, 13);
     assert.ok(chart.notes.length > 20, `${diff} must produce rich notes`);
 
+    // 100% pure rotation: ZERO wave notes!
+    const waves = chart.notes.filter(n => n.type === 'wave');
+    assert.strictEqual(waves.length, 0, `${diff} must emit ZERO click wave notes`);
+
     const bounces = chart.notes.filter(n => n.type === 'bounce');
-    assert.ok(bounces.length >= 1, `${diff} must include Bounce rebound notes`);
+    assert.ok(bounces.length >= 1, `${diff} must include Bounce triangle notes`);
+
+    assert.ok(Array.isArray(chart.sectionChanges) && chart.sectionChanges.length >= 2, `${diff} must include section palette changes`);
 
     if (diff === 'easy') {
-      const mines = chart.notes.filter(n => n.type === 'mine');
+      const mines = chart.notes.filter(n => n.type === 'mine' || n.type === 'minehold');
       const inverses = chart.notes.filter(n => n.type === 'inverse');
-      assert.strictEqual(mines.length, 0, 'Easy must have 0 mines');
+      assert.strictEqual(mines.length, 0, 'Easy must have 0 mines/mineholds');
       assert.strictEqual(inverses.length, 0, 'Easy must have 0 inverses');
       assert.strictEqual(chart.dualWindows.length, 0, 'Easy must have 0 dualWindows');
+      assert.strictEqual(chart.paddleModifiers.length, 0, 'Easy must have 0 paddleModifiers');
     } else {
-      assert.ok(Array.isArray(chart.dualWindows) && chart.dualWindows.length >= 1, `${diff} must include Dual-Paddle window`);
+      assert.ok(Array.isArray(chart.paddleModifiers) && chart.paddleModifiers.length >= 1, `${diff} must include paddleModifiers`);
+      assert.ok(Array.isArray(chart.dualWindows) && chart.dualWindows.length >= 1, `${diff} must include Dual/Triple windows`);
+      assert.ok(Array.isArray(chart.cameraEvents) && chart.cameraEvents.length >= 1, `${diff} must include cameraEvents`);
+
+      const mineHolds = chart.notes.filter(n => n.type === 'minehold');
+      assert.ok(mineHolds.length >= 1, `${diff} must include Mine Hold ribbons`);
+
+      if (diff === 'hard') {
+        assert.ok(chart.paddleModifiers.some(m => m.paddleCount === 3), 'Hard must include Triple-Paddle modifier');
+      }
+
       const inverses = chart.notes.filter(n => n.type === 'inverse');
       for (const inv of inverses) {
         for (const dw of chart.dualWindows) {
-          assert.ok(inv.time < dw.startTime - 0.25 || inv.time > dw.endTime + 0.25, 'inverse must never overlap dualWindow');
+          assert.ok(inv.time < dw.startTime - 0.25 || inv.time > dw.endTime + 0.25, 'inverse must never overlap multi-paddle window');
         }
       }
 
-      const mines = chart.notes.filter(n => n.type === 'mine');
-      assert.ok(mines.length >= 2, `${diff} must include Mine hazards`);
+      const mines = chart.notes.filter(n => n.type === 'mine' || (n.type === 'minehold' && !n.pinwheel));
       for (const m of mines) {
+        const mEnd = m.endTime || m.time;
         for (const dw of chart.dualWindows) {
-          assert.ok(m.time < dw.startTime - 0.25 || m.time > dw.endTime + 0.25, 'mine must never spawn inside dualWindow');
+          assert.ok(mEnd < dw.startTime - 0.25 || m.time > dw.endTime + 0.25, 'non-pinwheel mine must never spawn inside multi-paddle window');
         }
         for (const other of chart.notes) {
-          if (other.id === m.id || other.type === 'mine') continue;
+          if (other.id === m.id || other.type === 'mine' || other.type === 'minehold') continue;
           if (other.type === 'hold') {
-            assert.ok(m.time < other.time - 0.20 || m.time > other.endTime + 0.20, 'mine must never overlap hold track');
+            assert.ok(mEnd < other.time - 0.20 || m.time > other.endTime + 0.20, 'non-pinwheel mine must never overlap hold track');
           } else if (other.type === 'bounce') {
-            assert.ok(m.time < other.time - 0.20 || m.time > other.reboundTime + 0.20, 'mine must never overlap bounce air time');
-          } else if (Math.abs(m.time - other.time) <= 0.22) {
+            assert.ok(mEnd < other.time - 0.20 || m.time > other.reboundTime + 0.20, 'non-pinwheel mine must never overlap bounce air time');
+          } else if (m.time <= (other.endTime || other.time) + 0.22 && mEnd >= other.time - 0.22) {
             const targetA = other.type === 'inverse' ? OrbitalMath.oppositeAngle(other.angle) : other.angle;
             assert.ok(OrbitalMath.angleDiff(m.angle, targetA) >= 50 * DEG2RAD, 'mine must maintain >=50 deg clearance');
           }
@@ -447,10 +464,147 @@ test('12. Dual-Paddle catches symmetrical twins simultaneously & directional cor
   for (let i = 0; i < 40; i++) paddle.stepRecoil(1 / 60);
   assert.ok(Math.abs(paddle.coreOffsetX) < 0.5, 'core spring must return cleanly to center');
 
-  // Theme determinism check
+  // Theme determinism & section cycling check
   const t1 = Core.pickTheme('song_alpha_128');
   const t2 = Core.pickTheme('song_alpha_128');
   assert.strictEqual(t1.name, t2.name);
+  const s0 = Core.getSectionTheme('song_alpha_128', 0);
+  const s1 = Core.getSectionTheme('song_alpha_128', 1);
+  assert.strictEqual(s0.name, t1.name);
+  assert.notStrictEqual(s0.name, s1.name, 'subsequent section must switch 2-color palette');
+
+  // Triple-Paddle (120°) & dynamic width shrink check
+  const triChart = new OrbitalChartEngine({
+    bpm: 130,
+    duration: 10,
+    paddleArcDeg: 58,
+    paddleModifiers: [{ startTime: 0.5, endTime: 2.5, paddleCount: 3, arcDeg: 36 }],
+    notes: [
+      { id: 1, type: 'block', time: 1.0, angle: 0.0 },
+      { id: 2, type: 'block', time: 1.0, angle: TWO_PI / 3 },
+      { id: 3, type: 'block', time: 1.0, angle: (TWO_PI * 2) / 3 }
+    ]
+  });
+  const triNotes = triChart.cloneForRun();
+  const triPad = new PaddlePhysics({ paddleArcDeg: 58 });
+  const triJg = new OrbitalJudgmentEngine(triChart.windows);
+  const triProc = new OrbitalNoteProcessor(triChart);
+  triPad.setAngle(0.0, 1 / 60, 0.8);
+  for (let i = 0; i < 25; i++) triPad.setModifier(3, 36, 1 / 60);
+  assert.ok(triPad.widthRad < 42 * DEG2RAD, 'dynamic modifier must smoothly shrink paddle width');
+  const triEvs = triProc.update(triNotes, 1.0, 1 / 60, triPad, triJg);
+  assert.strictEqual(triPad.paddleCount, 3);
+  assert.strictEqual(triPad.getPaddleAngles().length, 3);
+  assert.strictEqual(triEvs.length, 3, 'Triple-Paddle must catch all 3 120° notes simultaneously');
+});
+
+// 13. Mine Hold Ribbon Collision vs Clean Dodge
+test('13. Mine Hold ribbon hits at most once on contact & awards dodge bonus when avoided', () => {
+  const chart = new OrbitalChartEngine({
+    bpm: 120,
+    duration: 10,
+    paddleArcDeg: 50,
+    notes: [
+      { id: 1, type: 'minehold', time: 1.0, endTime: 2.0, angle: 0.0, angleDelta: 0.5 },
+      { id: 2, type: 'minehold', time: 3.0, endTime: 4.0, angle: 0.0, angleDelta: 0.5 }
+    ]
+  });
+  const notes = chart.cloneForRun();
+  const paddle = new PaddlePhysics({ paddleArcDeg: 50 });
+  const jg = new OrbitalJudgmentEngine(chart.windows);
+  const proc = new OrbitalNoteProcessor(chart);
+
+  // Hit minehold #1 multiple frames in a row -> must record exactly 1 mine-hit
+  let hitCount = 0;
+  for (let t = 1.0; t <= 2.1; t += 1 / 60) {
+    paddle.setAngle(0.2, 1 / 60, t);
+    const evs = proc.update(notes, t, 1 / 60, paddle, jg);
+    hitCount += evs.filter(e => e.kind === 'mine-hit').length;
+  }
+  assert.strictEqual(hitCount, 1, 'minehold ribbon must only hurt once per ribbon');
+  assert.strictEqual(jg.minesHit, 1);
+
+  // Dodge minehold #2 cleanly by staying on PI
+  paddle.setAngle(Math.PI, 1 / 60, 3.0);
+  let dodged = 0;
+  for (let t = 3.0; t <= 4.1; t += 1 / 60) {
+    const evs = proc.update(notes, t, 1 / 60, paddle, jg);
+    dodged += evs.filter(e => e.kind === 'mine-dodge').length;
+  }
+  assert.strictEqual(dodged, 1, 'avoided minehold must award dodge cleanly after endTime');
+  assert.strictEqual(jg.minesDodged, 1);
+});
+
+// 14. Multi-Turn Spiral Hold (> 360°) Continuous Sampling
+test('14. Multi-turn spiral hold (angleDelta = 1.5 * TWO_PI) tracks continuously without wrap glitch', () => {
+  const spiralDelta = 1.5 * TWO_PI;
+  const chart = new OrbitalChartEngine({
+    bpm: 120,
+    duration: 10,
+    paddleArcDeg: 56,
+    notes: [
+      { id: 1, type: 'hold', time: 1.0, endTime: 2.5, angle: 0.2, angleDelta: spiralDelta }
+    ]
+  });
+  const notes = chart.cloneForRun();
+  const paddle = new PaddlePhysics({ paddleArcDeg: 56 });
+  const jg = new OrbitalJudgmentEngine(chart.windows);
+  const proc = new OrbitalNoteProcessor(chart);
+
+  for (let t = 1.0; t <= 2.58; t += 1 / 60) {
+    const p = Math.min(1, Math.max(0, (t - 1.0) / 1.5));
+    const ang = OrbitalMath.sampleSweepAngle(0.2, spiralDelta, p);
+    paddle.setAngle(ang, 1 / 60, t);
+    proc.update(notes, t, 1 / 60, paddle, jg);
+  }
+  assert.strictEqual(notes[0].judgment, 'PERFECT+', 'tracking continuous 1.5-turn spiral hold must score PERFECT+');
+});
+
+// 15. Side Note Accessibility Modes (default / lenient / automatic)
+test('15. Side note accessibility modes (default, lenient, automatic) behave accurately', () => {
+  const mkChart = () => new OrbitalChartEngine({
+    bpm: 120,
+    duration: 10,
+    paddleArcDeg: 56,
+    notes: [{ id: 1, type: 'side', time: 1.0, angle: 0.5, direction: 1 }]
+  });
+
+  // automatic: stationary paddle aligned catches cleanly
+  const cAuto = mkChart();
+  const nAuto = cAuto.cloneForRun();
+  const pAuto = new PaddlePhysics({ paddleArcDeg: 56 });
+  const jAuto = new OrbitalJudgmentEngine(cAuto.windows);
+  const procAuto = new OrbitalNoteProcessor(cAuto, { sideMode: 'automatic' });
+  pAuto.setAngle(0.5, 1 / 60, 0.5);
+  procAuto.update(nAuto, 1.0, 1 / 60, pAuto, jAuto);
+  assert.strictEqual(nAuto[0].judgment, 'PERFECT+', 'automatic sideMode must accept stationary aligned paddle');
+
+  // lenient: gentle opposite-direction sweep clears cleanly
+  const cLen = mkChart();
+  const nLen = cLen.cloneForRun();
+  const pLen = new PaddlePhysics({ paddleArcDeg: 56 });
+  const jLen = new OrbitalJudgmentEngine(cLen.windows);
+  const procLen = new OrbitalNoteProcessor(cLen, { sideMode: 'lenient' });
+  let a = 0.65;
+  for (let t = 0.90; t <= 1.05; t += 1 / 60) {
+    a -= 0.9 * (1 / 60); // opposite direction, gentle ~0.9 rad/s
+    pLen.setAngle(a, 1 / 60, t);
+    procLen.update(nLen, t, 1 / 60, pLen, jLen);
+  }
+  assert.ok(['PERFECT+', 'PERFECT', 'GOOD'].includes(nLen[0].judgment), 'lenient sideMode must accept gentle opposite sweep');
+
+  // default: stationary paddle still misses
+  const cDef = mkChart();
+  const nDef = cDef.cloneForRun();
+  const pDef = new PaddlePhysics({ paddleArcDeg: 56 });
+  const jDef = new OrbitalJudgmentEngine(cDef.windows);
+  const procDef = new OrbitalNoteProcessor(cDef, { sideMode: 'default' });
+  pDef.setAngle(0.5, 1 / 60, 0.5);
+  for (let t = 0.85; t <= 1.15; t += 1 / 60) {
+    pDef.setAngle(0.5, 1 / 60, t);
+    procDef.update(nDef, t, 1 / 60, pDef, jDef);
+  }
+  assert.strictEqual(nDef[0].judgment, 'MISS', 'default sideMode must still reject stationary paddle');
 });
 
 const failedCount = results.filter(r => !r.ok).length;

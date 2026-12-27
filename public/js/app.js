@@ -26,6 +26,7 @@
     mobileMode: 'musedash',
     gyroSensitivity: 1.0,
     rotaenoDebug: false,
+    sideMode: 'default',
     serverUrl: ''
   };
 
@@ -918,6 +919,7 @@
       noteSpeed: state.settings.noteSpeed,
       swapTouch: state.settings.swapTouch,
       noFail: state.settings.noFail,
+      sideMode: state.settings.sideMode || 'default',
       gyroSensitivity: state.settings.gyroSensitivity,
       debugOverlay: Boolean(state.settings.rotaenoDebug),
       onHudUpdate: updateHud,
@@ -1056,6 +1058,13 @@
     if (valGyro) valGyro.textContent = `${Number(state.settings.gyroSensitivity || 1.0).toFixed(1)}x`;
     const inpRotaenoDbg = document.getElementById('inp-rotaeno-debug');
     if (inpRotaenoDbg) inpRotaenoDbg.checked = Boolean(state.settings.rotaenoDebug);
+    const inpSideMode = document.getElementById('inp-side-mode');
+    const valSideMode = document.getElementById('val-side-mode');
+    if (inpSideMode) {
+      const sm = ['default', 'lenient', 'automatic'].includes(state.settings.sideMode) ? state.settings.sideMode : 'default';
+      inpSideMode.value = sm;
+      if (valSideMode) valSideMode.textContent = sm.charAt(0).toUpperCase() + sm.slice(1);
+    }
 
     const currentBridgeUrl = global.AuraBeatAndroid?.getServerUrl?.() || '';
     document.getElementById('inp-server-url').value = state.settings.serverUrl || currentBridgeUrl;
@@ -1121,6 +1130,16 @@
     if (inpRotaenoDbg) {
       inpRotaenoDbg.onchange = (e) => {
         state.settings.rotaenoDebug = Boolean(e.target.checked);
+        saveSettings();
+      };
+    }
+    const inpSideMode = document.getElementById('inp-side-mode');
+    if (inpSideMode) {
+      inpSideMode.onchange = (e) => {
+        const val = ['default', 'lenient', 'automatic'].includes(e.target.value) ? e.target.value : 'default';
+        state.settings.sideMode = val;
+        const valEl = document.getElementById('val-side-mode');
+        if (valEl) valEl.textContent = val.charAt(0).toUpperCase() + val.slice(1);
         saveSettings();
       };
     }

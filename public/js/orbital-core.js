@@ -27,26 +27,115 @@
     'inverse',
     'side',
     'mine',
+    'minehold',
     'wave'
   ]);
 
   const BEATBLOCK_THEMES = Object.freeze([
-    { name: 'Cyber Emerald', bg: '#05080f', grid: 'rgba(5, 213, 148, 0.10)', primary: '#05d594', secondary: '#38bdf8', accent: '#ffd166', bounce: '#a3e635' },
-    { name: 'Neon Synthwave', bg: '#090512', grid: 'rgba(236, 72, 153, 0.11)', primary: '#f472b6', secondary: '#38bdf8', accent: '#fde047', bounce: '#c084fc' },
-    { name: 'Arcade Cobalt', bg: '#040914', grid: 'rgba(56, 189, 248, 0.11)', primary: '#38bdf8', secondary: '#818cf8', accent: '#ffd166', bounce: '#34d399' },
-    { name: 'Sunset Bit', bg: '#0e0707', grid: 'rgba(251, 146, 60, 0.11)', primary: '#fb923c', secondary: '#f43f5e', accent: '#fde047', bounce: '#a3e635' },
-    { name: 'Violet Pulse', bg: '#070511', grid: 'rgba(168, 85, 247, 0.11)', primary: '#a855f7', secondary: '#2dd4bf', accent: '#ffd166', bounce: '#facc15' }
+    {
+      name: 'Classic 1-Bit',
+      bg: '#0c0d12',
+      fg: '#f8fafc',
+      stroke: '#090a0f',
+      accent: '#38bdf8',
+      mine: '#111319',
+      mineStroke: '#f43f5e',
+      grid: 'rgba(248, 250, 252, 0.14)',
+      sub: 'rgba(248, 250, 252, 0.55)',
+      primary: '#f8fafc',
+      secondary: '#38bdf8',
+      bounce: '#f8fafc'
+    },
+    {
+      name: 'Portal Cyan',
+      bg: '#041219',
+      fg: '#7dd3fc',
+      stroke: '#082032',
+      accent: '#e0f2fe',
+      mine: '#160812',
+      mineStroke: '#fb7185',
+      grid: 'rgba(125, 211, 252, 0.14)',
+      sub: 'rgba(125, 211, 252, 0.55)',
+      primary: '#7dd3fc',
+      secondary: '#e0f2fe',
+      bounce: '#7dd3fc'
+    },
+    {
+      name: 'Forest Rose',
+      bg: '#0b1412',
+      fg: '#fbcfe8',
+      stroke: '#9d174d',
+      accent: '#fda4af',
+      mine: '#1f0711',
+      mineStroke: '#f43f5e',
+      grid: 'rgba(251, 207, 232, 0.13)',
+      sub: 'rgba(251, 207, 232, 0.58)',
+      primary: '#fbcfe8',
+      secondary: '#fda4af',
+      bounce: '#fbcfe8'
+    },
+    {
+      name: 'Emerald Bit',
+      bg: '#050c0a',
+      fg: '#34d399',
+      stroke: '#042318',
+      accent: '#a7f3d0',
+      mine: '#19060d',
+      mineStroke: '#f43f5e',
+      grid: 'rgba(52, 211, 153, 0.14)',
+      sub: 'rgba(52, 211, 153, 0.56)',
+      primary: '#34d399',
+      secondary: '#a7f3d0',
+      bounce: '#34d399'
+    },
+    {
+      name: 'Sunset Amber',
+      bg: '#130906',
+      fg: '#fde68a',
+      stroke: '#7c2d12',
+      accent: '#fdba74',
+      mine: '#1b0509',
+      mineStroke: '#f43f5e',
+      grid: 'rgba(253, 230, 138, 0.13)',
+      sub: 'rgba(253, 230, 138, 0.58)',
+      primary: '#fde68a',
+      secondary: '#fdba74',
+      bounce: '#fde68a'
+    },
+    {
+      name: 'Violet Dusk',
+      bg: '#0b0714',
+      fg: '#ddd6fe',
+      stroke: '#4c1d95',
+      accent: '#c4b5fd',
+      mine: '#1b0610',
+      mineStroke: '#f43f5e',
+      grid: 'rgba(221, 214, 254, 0.14)',
+      sub: 'rgba(221, 214, 254, 0.56)',
+      primary: '#ddd6fe',
+      secondary: '#c4b5fd',
+      bounce: '#ddd6fe'
+    }
   ]);
 
-  function pickTheme(seedStr = '') {
+  function _hashThemeIdx(seedStr = '') {
     let h = 2166136261;
     const s = String(seedStr || '');
     for (let i = 0; i < s.length; i++) {
       h ^= s.charCodeAt(i);
       h = Math.imul(h, 16777619);
     }
-    const idx = Math.abs(h) % BEATBLOCK_THEMES.length;
-    return BEATBLOCK_THEMES[idx];
+    return Math.abs(h) % BEATBLOCK_THEMES.length;
+  }
+
+  function pickTheme(seedStr = '') {
+    return BEATBLOCK_THEMES[_hashThemeIdx(seedStr)];
+  }
+
+  function getSectionTheme(seedStr = '', sectionIdx = 0) {
+    const base = _hashThemeIdx(seedStr);
+    const step = Math.max(0, Math.floor(Number(sectionIdx) || 0));
+    return BEATBLOCK_THEMES[(base + step) % BEATBLOCK_THEMES.length];
   }
 
   const DEFAULT_WINDOWS = Object.freeze({
@@ -103,6 +192,11 @@
       return a + OrbitalMath.shortestDiff(a, b) * clamp(t, 0, 1);
     },
 
+    /** Continuous multi-turn sweep sampling without +/-PI snapping glitches. */
+    sampleSweepAngle(startAngle, angleDelta, prog) {
+      return OrbitalMath.normalizeAngle(startAngle + angleDelta * clamp(prog, 0, 1));
+    },
+
     /** Non-linear Beatblock-style ease-in approach curve so incoming blocks punch onto the ring. */
     approachCurve(u) {
       if (!Number.isFinite(u)) return 0;
@@ -118,16 +212,29 @@
   class PaddlePhysics {
     constructor(opts = {}) {
       const arcDeg = Number(opts.paddleArcDeg) || 56;
-      this.widthRad = clamp(arcDeg * DEG2RAD, 24 * DEG2RAD, 100 * DEG2RAD);
+      this.baseWidthRad = clamp(arcDeg * DEG2RAD, 24 * DEG2RAD, 100 * DEG2RAD);
+      this.targetWidthRad = this.baseWidthRad;
+      this.widthRad = this.baseWidthRad;
+      this.paddleCount = 1;
       this.keySpeedRadSec = Number(opts.keySpeedRadSec) || 5.2;
       this.reset(-Math.PI * 0.5);
+    }
+
+    get dualActive() {
+      return this.paddleCount >= 2;
+    }
+
+    set dualActive(v) {
+      this.paddleCount = v ? Math.max(2, this.paddleCount) : 1;
     }
 
     reset(initialAngle = -Math.PI * 0.5) {
       this.angle = OrbitalMath.normalizeAngle(initialAngle);
       this.prevAngle = this.angle;
       this.angularVelocity = 0;
-      this.dualActive = false;
+      this.paddleCount = 1;
+      this.targetWidthRad = this.baseWidthRad;
+      this.widthRad = this.baseWidthRad;
       this.recoilPos = 0;
       this.recoilVel = 0;
       this.recoilDirAngle = this.angle;
@@ -139,6 +246,29 @@
       this.backFlare = 0;
       this.frontFlare = 0;
       this.sweepHistory = [];
+    }
+
+    /** Update active paddle count (1/2/3) and smooth target arc width dynamically. */
+    setModifier(paddleCount = 1, arcDeg = null, dtSec = 1 / 60) {
+      this.paddleCount = clamp(Math.round(Number(paddleCount) || 1), 1, 3);
+      this.targetWidthRad = (Number.isFinite(arcDeg) && arcDeg > 0)
+        ? clamp(arcDeg * DEG2RAD, 24 * DEG2RAD, 100 * DEG2RAD)
+        : this.baseWidthRad;
+      const rate = clamp((Number(dtSec) || (1 / 60)) * 9, 0.05, 1);
+      this.widthRad += (this.targetWidthRad - this.widthRad) * rate;
+    }
+
+    /** Return all active paddle angles spaced evenly around 360°; index 0 is primary stem paddle. */
+    getPaddleAngles() {
+      const out = [this.angle];
+      const count = clamp(this.paddleCount || 1, 1, 3);
+      if (count >= 2) {
+        const step = TWO_PI / count;
+        for (let k = 1; k < count; k++) {
+          out.push(OrbitalMath.normalizeAngle(this.angle + k * step));
+        }
+      }
+      return out;
     }
 
     /** Update paddle angle from mouse/pointer/test input and record sweep velocity. */
@@ -204,49 +334,72 @@
       this.sideFlare = Math.max(0, this.sideFlare - fade);
     }
 
-    /** Check whether the front shield (or twin shield during Dual Mode) covers `targetAngle`. */
+    /** Check whether any active paddle shield (1/2/3) covers `targetAngle`. */
     coversAngle(targetAngle, scale = 1.0) {
       const half = (this.widthRad * 0.5) * scale;
-      if (OrbitalMath.angleDiff(this.angle, targetAngle) <= half) return true;
-      if (this.dualActive && OrbitalMath.angleDiff(OrbitalMath.oppositeAngle(this.angle), targetAngle) <= half) {
-        return true;
+      const angles = this.getPaddleAngles();
+      for (let i = 0; i < angles.length; i++) {
+        if (OrbitalMath.angleDiff(angles[i], targetAngle) <= half) return true;
       }
       return false;
     }
 
     /**
-     * Check whether the paddle sits on the opposite side (`sourceAngle + PI`)
+     * Check whether any paddle sits on the opposite side (`sourceAngle + PI`)
      * so an Inverse note passing through the center impacts the back of the paddle.
      */
     coversInverseBack(sourceAngle, scale = 1.08) {
       const exitAngle = OrbitalMath.oppositeAngle(sourceAngle);
-      return OrbitalMath.angleDiff(this.angle, exitAngle) <= (this.widthRad * 0.5) * scale;
+      const half = (this.widthRad * 0.5) * scale;
+      const angles = this.getPaddleAngles();
+      for (let i = 0; i < angles.length; i++) {
+        if (OrbitalMath.angleDiff(angles[i], exitAngle) <= half) return true;
+      }
+      return false;
     }
 
     /**
      * Verify active rotational edge sweep/flick across `targetAngle` for Side notes.
-     * Rejects passive motionless resting on the note.
+     * Supports Beatblock accessibility modes: 'default' | 'lenient' | 'automatic'.
      */
-    didSideSweepThrough(targetAngle, reqDir = 0, windowSec = 0.16, nowTime = 0, minVel = 1.5) {
+    didSideSweepThrough(targetAngle, reqDir = 0, windowSec = 0.16, nowTime = 0, minVel = 1.5, sideMode = 'default') {
+      if (sideMode === 'automatic') {
+        return this.coversAngle(targetAngle, 1.15);
+      }
+
+      const isLenient = sideMode === 'lenient';
+      const effMinVel = isLenient ? 0.65 : minVel;
+      const effReqDir = isLenient ? 0 : reqDir;
+      const maxEdgeDist = this.widthRad * (isLenient ? 0.85 : 0.72);
+      const count = clamp(this.paddleCount || 1, 1, 3);
+      const step = TWO_PI / count;
+
+      const matchesAnyPaddle = (primaryAngle) => {
+        for (let k = 0; k < count; k++) {
+          const a = k === 0 ? primaryAngle : OrbitalMath.normalizeAngle(primaryAngle + k * step);
+          if (OrbitalMath.angleDiff(a, targetAngle) <= maxEdgeDist) return true;
+        }
+        return false;
+      };
+
       const tEnd = Number.isFinite(nowTime) ? nowTime : 0;
       const tStart = tEnd - Math.max(0.04, windowSec);
-      const maxEdgeDist = this.widthRad * 0.72;
 
       for (let i = this.sweepHistory.length - 1; i >= 0; i--) {
         const h = this.sweepHistory[i];
         if (h.t < tStart) break;
         const absVel = Math.abs(h.vel);
-        if (absVel < minVel) continue;
-        if (reqDir && h.vel * reqDir < minVel * 0.5) continue;
-        if (OrbitalMath.angleDiff(h.angle, targetAngle) <= maxEdgeDist) {
+        if (absVel < effMinVel) continue;
+        if (effReqDir && h.vel * effReqDir < effMinVel * 0.5) continue;
+        if (matchesAnyPaddle(h.angle)) {
           return true;
         }
       }
 
       // Check current instantaneous frame as fallback when swept in 1 large step
-      if (Math.abs(this.angularVelocity) >= minVel) {
-        if (!reqDir || this.angularVelocity * reqDir > 0) {
-          if (OrbitalMath.angleDiff(this.angle, targetAngle) <= maxEdgeDist) {
+      if (Math.abs(this.angularVelocity) >= effMinVel) {
+        if (!effReqDir || this.angularVelocity * effReqDir > 0) {
+          if (matchesAnyPaddle(this.angle)) {
             return true;
           }
         }
@@ -274,15 +427,61 @@
         missMs: Number(this.raw.missMs) || DEFAULT_WINDOWS.missMs
       };
       this.dualWindows = Array.isArray(this.raw.dualWindows) ? this.raw.dualWindows : [];
+      this.paddleModifiers = Array.isArray(this.raw.paddleModifiers) && this.raw.paddleModifiers.length > 0
+        ? this.raw.paddleModifiers
+        : this.dualWindows.map(w => ({
+          startTime: w.startTime,
+          endTime: w.endTime,
+          paddleCount: 2,
+          arcDeg: null
+        }));
+      this.sectionChanges = Array.isArray(this.raw.sectionChanges) ? this.raw.sectionChanges : [];
+      this.cameraEvents = Array.isArray(this.raw.cameraEvents) ? this.raw.cameraEvents : [];
       this.notes = this._normalizeNotes(this.raw.notes || []);
     }
 
-    isDualActiveAt(songTime) {
-      for (let i = 0; i < this.dualWindows.length; i++) {
-        const w = this.dualWindows[i];
-        if (songTime >= w.startTime && songTime <= w.endTime) return true;
+    getPaddleModifierAt(songTime) {
+      for (let i = 0; i < this.paddleModifiers.length; i++) {
+        const m = this.paddleModifiers[i];
+        if (songTime >= m.startTime && songTime <= m.endTime) {
+          return {
+            paddleCount: clamp(Math.round(Number(m.paddleCount) || 1), 1, 3),
+            arcDeg: Number.isFinite(m.arcDeg) && m.arcDeg > 0 ? m.arcDeg : null
+          };
+        }
       }
-      return false;
+      return { paddleCount: 1, arcDeg: null };
+    }
+
+    isDualActiveAt(songTime) {
+      return this.getPaddleModifierAt(songTime).paddleCount >= 2;
+    }
+
+    getSectionIndexAt(songTime) {
+      let idx = 0;
+      for (let i = 0; i < this.sectionChanges.length; i++) {
+        const sc = this.sectionChanges[i];
+        if (songTime >= sc.time) idx = Number.isFinite(sc.sectionIdx) ? sc.sectionIdx : i;
+        else break;
+      }
+      return idx;
+    }
+
+    getCameraAt(songTime) {
+      for (let i = 0; i < this.cameraEvents.length; i++) {
+        const ce = this.cameraEvents[i];
+        if (songTime >= ce.startTime && songTime <= ce.endTime) {
+          const span = Math.max(0.2, ce.endTime - ce.startTime);
+          const p = clamp((songTime - ce.startTime) / span, 0, 1);
+          const env = Math.sin(p * Math.PI);
+          return {
+            zoom: 1 + ((Number(ce.zoom) || 1) - 1) * env,
+            panX: (Number(ce.panX) || 0) * env,
+            panY: (Number(ce.panY) || 0) * env
+          };
+        }
+      }
+      return { zoom: 1, panX: 0, panY: 0 };
     }
 
     _mapType(rawType) {
@@ -298,12 +497,17 @@
         const n = list[i];
         if (!n || !Number.isFinite(n.time)) continue;
         const type = this._mapType(n.type);
+        const isRibbon = type === 'hold' || type === 'minehold';
         const angle = OrbitalMath.normalizeAngle(Number.isFinite(n.angle) ? n.angle : 0);
-        const endTime = type === 'hold'
+        const endTime = isRibbon
           ? Math.max(n.time + 0.12, Number(n.endTime) || n.time + 0.45)
           : (type === 'bounce' ? Math.max(n.time + 0.25, Number(n.reboundTime) || n.time + 0.5) : n.time);
-        const endAngle = type === 'hold'
-          ? OrbitalMath.normalizeAngle(Number.isFinite(n.endAngle) ? n.endAngle : angle)
+        const rawEndAngle = Number.isFinite(n.endAngle) ? n.endAngle : angle;
+        const angleDelta = isRibbon
+          ? (Number.isFinite(n.angleDelta) ? n.angleDelta : OrbitalMath.shortestDiff(angle, rawEndAngle))
+          : 0;
+        const endAngle = isRibbon
+          ? OrbitalMath.sampleSweepAngle(angle, angleDelta, 1)
           : angle;
         const reboundTime = type === 'bounce' ? endTime : n.time;
         const reboundAngle = type === 'bounce'
@@ -321,10 +525,12 @@
           reboundTime,
           angle,
           endAngle,
+          angleDelta,
           reboundAngle,
           exitAngle: type === 'inverse' ? OrbitalMath.oppositeAngle(angle) : angle,
           direction: type === 'side' ? dir : 0,
           band: n.band || 'low',
+          pinwheel: Boolean(n.pinwheel),
           expectedTicks: type === 'hold' ? Math.max(1, Math.floor((endTime - n.time) / 0.115)) : 0
         });
       }
@@ -341,6 +547,7 @@
         bounceStage: 0,
         hitTicks: 0,
         lastTickTime: -1,
+        lastHitTime: -10,
         judgment: null
       }));
     }
@@ -668,8 +875,9 @@
    * Evaluates Block, Hold, Inverse, Side, Mine, and Wave interactions cleanly.
    */
   class OrbitalNoteProcessor {
-    constructor(chartEngine) {
+    constructor(chartEngine, opts = {}) {
       this.chart = chartEngine;
+      this.sideMode = ['default', 'lenient', 'automatic'].includes(opts.sideMode) ? opts.sideMode : 'default';
     }
 
     /** Handle explicit click / Space / Z / X slam input (Wave + Side backup). */
@@ -752,7 +960,10 @@
     /** Per-frame deterministic evaluation of all Beatblock note types. */
     update(notes, songTime, dtSec, paddle, judgment) {
       this.notesRef = notes;
-      if (this.chart && typeof this.chart.isDualActiveAt === 'function') {
+      if (this.chart && typeof this.chart.getPaddleModifierAt === 'function') {
+        const mod = this.chart.getPaddleModifierAt(songTime);
+        paddle.setModifier(mod.paddleCount, mod.arcDeg, dtSec);
+      } else if (this.chart && typeof this.chart.isDualActiveAt === 'function') {
         paddle.dualActive = this.chart.isDualActiveAt(songTime);
       }
       const events = [];
@@ -862,9 +1073,9 @@
         }
 
         if (n.type === 'side') {
-          // Must actively sweep paddle edge through targetAngle within timing window
+          // Must actively sweep paddle edge through targetAngle within timing window (or match accessibility mode)
           if (songTime >= n.time - goodSec && songTime <= n.time + goodSec) {
-            if (paddle.didSideSweepThrough(n.angle, n.direction, 0.16, songTime, 1.5)) {
+            if (paddle.didSideSweepThrough(n.angle, n.direction, 0.16, songTime, 1.5, this.sideMode)) {
               const errMs = (songTime - n.time) * 1000;
               const tier = judgment.classifyTiming(Math.abs(errMs));
               const finalTier = tier === 'MISS' ? 'GOOD' : tier;
@@ -903,10 +1114,38 @@
           continue;
         }
 
-        if (n.type === 'hold') {
+        if (n.type === 'minehold') {
+          const endAng = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, 1);
           if (songTime >= n.time && songTime <= n.endTime) {
             const prog = clamp((songTime - n.time) / Math.max(0.05, n.endTime - n.time), 0, 1);
-            const curAng = OrbitalMath.lerpAngle(n.angle, n.endAngle, prog);
+            const curAng = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, prog);
+            if (!n.hit && paddle.coversAngle(curAng, 0.72)) {
+              n.hit = true;
+              n.lastHitTime = songTime;
+              paddle.triggerRecoil(12, curAng, 'front');
+              const ev = judgment.recordMineHit(n);
+              if (ev) {
+                ev.angle = curAng;
+                ev.noteType = 'minehold';
+                events.push(ev);
+              }
+            }
+          } else if (songTime > n.endTime && !n.judged) {
+            const ev = judgment.recordMineDodge(n);
+            if (ev) {
+              ev.angle = endAng;
+              ev.noteType = 'minehold';
+              events.push(ev);
+            }
+          }
+          continue;
+        }
+
+        if (n.type === 'hold') {
+          const endAng = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, 1);
+          if (songTime >= n.time && songTime <= n.endTime) {
+            const prog = clamp((songTime - n.time) / Math.max(0.05, n.endTime - n.time), 0, 1);
+            const curAng = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, prog);
             if (paddle.coversAngle(curAng, 1.18)) {
               n.hit = true;
               if (songTime - n.lastTickTime >= 0.115) {
@@ -924,18 +1163,18 @@
           } else if (songTime > n.endTime) {
             const ratio = n.hitTicks / Math.max(1, n.expectedTicks);
             if (ratio >= 0.82) {
-              paddle.triggerRecoil(5.5, n.endAngle, 'front');
-              const ev = judgment.recordHit(n, 'PERFECT+', { basePts: 280, angle: n.endAngle, recoil: 5.5 });
+              paddle.triggerRecoil(5.5, endAng, 'front');
+              const ev = judgment.recordHit(n, 'PERFECT+', { basePts: 280, angle: endAng, recoil: 5.5 });
               if (ev) events.push(ev);
             } else if (ratio >= 0.65) {
-              paddle.triggerRecoil(5.0, n.endAngle, 'front');
-              const ev = judgment.recordHit(n, 'PERFECT', { basePts: 250, angle: n.endAngle, recoil: 5.0 });
+              paddle.triggerRecoil(5.0, endAng, 'front');
+              const ev = judgment.recordHit(n, 'PERFECT', { basePts: 250, angle: endAng, recoil: 5.0 });
               if (ev) events.push(ev);
             } else if (ratio >= 0.35) {
-              const ev = judgment.recordHit(n, 'GOOD', { basePts: 140, angle: n.endAngle, recoil: 3.5 });
+              const ev = judgment.recordHit(n, 'GOOD', { basePts: 140, angle: endAng, recoil: 3.5 });
               if (ev) events.push(ev);
             } else {
-              const ev = judgment.recordMiss(n, { angle: n.endAngle });
+              const ev = judgment.recordMiss(n, { angle: endAng });
               if (ev) events.push(ev);
             }
           }
@@ -961,6 +1200,7 @@
     DEFAULT_WINDOWS,
     clamp,
     pickTheme,
+    getSectionTheme,
     OrbitalMath,
     PaddlePhysics,
     OrbitalChartEngine,

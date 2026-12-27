@@ -1,11 +1,13 @@
 /**
- * AuraBeat Orbital Engine v3 — True Beatblock-Grade 360° Paddle Experience
+ * AuraBeat Orbital Engine v4 — Authentic Beatblock-Style 360° Paddle Experience
  * Composes window.OrbitalCore subsystems with:
- *  - Authentic tight Beatblock center proportions (compact Cranky/Aura-Core + close chunky shield + long runway)
- *  - Per-song Beatblock arcade color theme + rotating geometric beat polygons
- *  - 2-Hit Parabolic Rebound Bounce notes, Dual-Paddle Chorus Mode, Inverse 180°, Side Slam, Mine & Wave
- *  - Physical kinetic block deflection debris + directional spring knockback on Cranky core & shield
- *  - Custom neon orbital reticle, Manual Right-Click/Shift Overdrive & HP/Shield survival
+ *  - 100% pure mouse rotation (zero mandatory clicks), dynamic paddle arc width, Dual/Triple paddles with primary stem
+ *  - 6 high-contrast 2-color Beatblock palettes cycling automatically per song section
+ *  - Crisp geometric silhouettes: Block [·], Inverse Diamond, Spiral Hold (·), Side I-Beam << [I] >>,
+ *    Mine #-grid, Mine Hold ribbon, Triangle Bounce 2x & Pinwheel patterns
+ *  - Expressive mouthless Cranky mascot (| |, ^ ^, O O, > <) tracking primary paddle
+ *  - Clean physical hit-impact rings, scalloped mine dissolve puffs, concentric polygon beat-rings,
+ *    live audio oscilloscope waveforms, smooth camera zoom/pan & minimalist bottom-left combo HUD
  */
 (function (global) {
   'use strict';
@@ -21,7 +23,7 @@
     OrbitalChartEngine,
     OrbitalJudgmentEngine,
     OrbitalNoteProcessor,
-    pickTheme,
+    getSectionTheme,
     clamp
   } = Core;
 
@@ -31,6 +33,7 @@
       this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true }) || this.canvas.getContext('2d');
       this.sound = opts.soundEngine;
       this.noFail = Boolean(opts.noFail);
+      this.sideMode = ['default', 'lenient', 'automatic'].includes(opts.sideMode) ? opts.sideMode : 'default';
       this.onHudUpdate = opts.onHudUpdate || (() => {});
       this.onFinish = opts.onFinish || (() => {});
       this.onPause = opts.onPause || (() => {});
@@ -41,39 +44,46 @@
         ...this.chart.windows,
         noFail: this.noFail
       });
-      this.processor = new OrbitalNoteProcessor(this.chart);
+      this.processor = new OrbitalNoteProcessor(this.chart, { sideMode: this.sideMode });
       this.notes = this.chart.cloneForRun();
 
       this.bpm = this.chart.bpm;
       this.beatOffset = this.chart.beatOffset;
       this.duration = this.chart.duration;
       this.approachSec = this.chart.approachSec;
-      this.theme = pickTheme(`${opts.coverUrl || ''}_${this.bpm}_${this.chart.difficulty || ''}`);
+      this.themeSeed = `${opts.coverUrl || ''}_${this.bpm}_${this.chart.difficulty || ''}`;
+      this.currentSectionIdx = 0;
+      this.theme = getSectionTheme(this.themeSeed, 0);
 
       this.mouseX = 640;
       this.mouseY = 200;
-      this.slashFlash = 0;
       this.catchFlash = 0;
       this.screenShake = 0;
-      this.vinylRotation = 0;
       this.timingErrorAlpha = 0;
       this.lastBeatIndex = -999;
 
-      // Cranky / Aura-Core Mascot state
-      this.coreMood = 'idle'; // idle | happy | hurt | overdrive
+      // Smooth camera zoom/pan state
+      this.camZoomCur = 1;
+      this.camPanX = 0;
+      this.camPanY = 0;
+
+      // Cranky mascot expression state
+      this.coreMood = 'idle'; // idle | happy | hurt
       this.coreMoodTimer = 0;
       this.blinkTimer = 2.6;
       this.isBlinking = false;
 
+      // Visual effect pools
       this.keysDown = new Set();
       this.particles = [];
       this.deflectedBlocks = [];
-      this.shockwaves = [];
-      this.radarPulses = [];
+      this.hitRings = [];
+      this.minePuffs = [];
+      this.polyPulses = [];
       this.popups = [];
       this.milestones = [];
       this.paddleTrail = [];
-      this.stars = this._initRadialStars(64);
+      this.oscBuf = null;
 
       this.coverImg = null;
       if (opts.coverUrl) {
@@ -96,7 +106,7 @@
       this.cx = 640;
       this.cy = 374;
       this.orbitR = 78;
-      this.vinylR = 46;
+      this.vinylR = 44;
       this.spawnR = 390;
 
       this._onResize = this._resize.bind(this);
@@ -108,34 +118,27 @@
       this._loop = this._tick.bind(this);
     }
 
-    _initRadialStars(count) {
-      const list = [];
-      for (let i = 0; i < count; i++) {
-        list.push({
-          angle: Math.random() * Math.PI * 2,
-          dist: 0.15 + Math.random() * 0.95,
-          spd: 0.08 + Math.random() * 0.24,
-          size: 1.0 + Math.random() * 2.0,
-          hueIdx: i % 3
-        });
-      }
-      return list;
-    }
-
     start() {
       this._resize();
       this.notes = this.chart.cloneForRun();
       this.paddle.reset(-Math.PI * 0.5);
       this.judgment.reset();
+      this.currentSectionIdx = 0;
+      this.theme = getSectionTheme(this.themeSeed, 0);
+      this.camZoomCur = 1;
+      this.camPanX = 0;
+      this.camPanY = 0;
       this.particles = [];
       this.deflectedBlocks = [];
-      this.shockwaves = [];
-      this.radarPulses = [];
+      this.hitRings = [];
+      this.minePuffs = [];
+      this.polyPulses = [];
       this.popups = [];
       this.milestones = [];
       this.paddleTrail = [];
       this.coreMood = 'idle';
       this.coreMoodTimer = 0;
+      this.lastBeatIndex = -999;
       this.canvas.style.cursor = 'none';
 
       window.addEventListener('resize', this._onResize);
@@ -195,25 +198,25 @@
 
       this.cx = this.width * 0.5;
       this.cy = this.height * 0.52;
-      // Authentic Beatblock Tight Proportions: compact core + close paddle + wide runway
+      // Verified Beatblock tight proportions: core radius ~5.8% height, outer paddle ~1.8x core
       const minDim = Math.min(this.width, this.height);
-      this.vinylR = clamp(minDim * 0.068, 36, 54);
-      this.orbitR = clamp(minDim * 0.118, 66, 94);
-      this.spawnR = clamp(minDim * 0.56, 260, 460);
+      this.vinylR = clamp(minDim * 0.060, 32, 48);
+      this.orbitR = clamp(this.vinylR * 1.82, 58, 88);
+      this.spawnR = clamp(minDim * 0.56, 260, 470);
     }
 
     _handleMouseMove(e) {
       const rect = this.canvas.getBoundingClientRect();
       this.mouseX = e.clientX - rect.left;
       this.mouseY = e.clientY - rect.top;
-      const dx = this.mouseX - this.cx;
-      const dy = this.mouseY - this.cy;
-      if (Math.hypot(dx, dy) > 6) {
+      const dx = this.mouseX - (this.cx + this.camPanX);
+      const dy = this.mouseY - (this.cy + this.camPanY);
+      if (Math.hypot(dx, dy) > 5) {
         const songTime = this.sound ? this.sound.getSongTime() : 0;
         const dt = this._lastFrameMs ? clamp((performance.now() - this._lastFrameMs) / 1000, 0.004, 0.04) : (1 / 60);
         this.paddle.setAngle(Math.atan2(dy, dx), dt, songTime);
         this.paddleTrail.push({ angle: this.paddle.angle, alpha: 1 });
-        if (this.paddleTrail.length > 16) this.paddleTrail.shift();
+        if (this.paddleTrail.length > 10) this.paddleTrail.shift();
       }
     }
 
@@ -225,7 +228,10 @@
         this._tryActivateOverdrive();
         return;
       }
-      this._triggerAction();
+      // 100% pure rotation mode: left-click only checks legacy wave notes silently
+      const songTime = this.sound.getSongTime();
+      const events = this.processor.handleActionInput(songTime, this.paddle, this.judgment);
+      if (events.length > 0) this._processEvents(events);
     }
 
     _handleKeyDown(e) {
@@ -238,8 +244,12 @@
       if (!this.running || this.paused || this.finished) return;
       this.keysDown.add(e.code);
       if (e.code === 'Space' || e.code === 'KeyZ' || e.code === 'KeyX') {
-        e.preventDefault();
-        this._triggerAction();
+        const songTime = this.sound.getSongTime();
+        const events = this.processor.handleActionInput(songTime, this.paddle, this.judgment);
+        if (events.length > 0) {
+          e.preventDefault();
+          this._processEvents(events);
+        }
       } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
         e.preventDefault();
         this._tryActivateOverdrive();
@@ -253,47 +263,63 @@
     _tryActivateOverdrive() {
       if (this.judgment.activateOverdrive()) {
         this.sound.playSfx('fever');
-        this.screenShake = 7;
-        this.shockwaves.push({ r: this.vinylR, maxR: this.spawnR, color: this.theme.accent, alpha: 1 });
-        this._spawnRingBurst(this.theme.accent, 28);
+        this.screenShake = 6;
+        this.polyPulses.push({ r: this.orbitR, sides: 8, rot: 0, alpha: 0.9, color: this.theme.fg });
+        this._spawnHitRing(this.cx, this.cy, this.vinylR + 4, this.orbitR + 60, this.theme.fg, 3.5);
         this.milestones.push({
-          text: 'AURORA OVERDRIVE x2!',
-          color: this.theme.accent,
-          y: this.cy - this.orbitR - 58,
-          alpha: 1.5
+          text: 'OVERDRIVE x2',
+          color: this.theme.fg,
+          y: this.cy - this.orbitR - 46,
+          alpha: 1.3
         });
         this._emitHud();
       }
     }
 
-    _triggerAction() {
-      const songTime = this.sound.getSongTime();
-      this.slashFlash = 1.0;
-      const events = this.processor.handleActionInput(songTime, this.paddle, this.judgment);
-      if (events.length === 0) {
-        this.sound.playSfx('uiClick', 0.42);
-      } else {
-        this._processEvents(events);
-      }
+    _spawnHitRing(x, y, startR, maxR, color, lineWidth = 2.6) {
+      if (this.hitRings.length >= 36) this.hitRings.shift();
+      this.hitRings.push({ x, y, r: startR, maxR, color, lineWidth, alpha: 1 });
     }
 
-    _spawnDeflectedBlock(angle, color, shape = 'square') {
-      if (this.deflectedBlocks.length >= 40) this.deflectedBlocks.shift();
-      const spread = (Math.random() - 0.5) * 0.65;
+    _spawnMinePuff(x, y) {
+      if (this.minePuffs.length >= 24) this.minePuffs.shift();
+      this.minePuffs.push({ x, y, r: 9, maxR: 28, alpha: 0.92, color: this.theme.mineStroke });
+    }
+
+    _spawnDeflectedBlock(angle, shape = 'square') {
+      if (this.deflectedBlocks.length >= 36) this.deflectedBlocks.shift();
+      const spread = (Math.random() - 0.5) * 0.55;
       const outAng = angle + spread;
-      const spd = 220 + Math.random() * 140;
+      const spd = 250 + Math.random() * 140;
       this.deflectedBlocks.push({
-        x: this.cx + Math.cos(angle) * (this.orbitR + 6),
-        y: this.cy + Math.sin(angle) * (this.orbitR + 6),
+        x: this.cx + Math.cos(angle) * (this.orbitR + 8),
+        y: this.cy + Math.sin(angle) * (this.orbitR + 8),
         vx: Math.cos(outAng) * spd,
         vy: Math.sin(outAng) * spd,
         rot: angle,
-        vrot: (Math.random() > 0.5 ? 1 : -1) * (5 + Math.random() * 7),
+        vrot: (Math.random() > 0.5 ? 1 : -1) * (6 + Math.random() * 7),
         size: 15,
-        color,
         shape,
         alpha: 1.0
       });
+    }
+
+    _spawnPixelSparks(x, y, outAngle, count = 5) {
+      if (this.particles.length >= 84) return;
+      const allow = Math.min(count, 84 - this.particles.length);
+      for (let i = 0; i < allow; i++) {
+        const ang = outAngle + (Math.random() - 0.5) * 1.6;
+        const spd = 110 + Math.random() * 185;
+        this.particles.push({
+          x,
+          y,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          r: 2.2 + Math.random() * 2.2,
+          color: this.theme.fg,
+          alpha: 1
+        });
+      }
     }
 
     _processEvents(events) {
@@ -302,17 +328,18 @@
 
       for (const ev of events) {
         dirty = true;
-        const hx = this.cx + Math.cos(ev.angle || 0) * this.orbitR;
-        const hy = this.cy + Math.sin(ev.angle || 0) * this.orbitR;
+        const ang = Number.isFinite(ev.angle) ? ev.angle : this.paddle.angle;
+        const hx = this.cx + Math.cos(ang) * this.orbitR;
+        const hy = this.cy + Math.sin(ang) * this.orbitR;
 
         if (ev.kind === 'hold-tick') {
-          this.sound.playSfx('sliderTick', 0.72);
-          this._spawnParticles(hx, hy, this.judgment.overdriveActive ? this.theme.accent : this.theme.secondary, 3);
+          this.sound.playSfx('sliderTick', 0.65);
+          this._spawnPixelSparks(hx, hy, ang, 2);
           continue;
         }
 
         if (ev.kind === 'mine-dodge') {
-          this.popups.push({ text: '+50', sub: '', color: '#94a3b8', x: hx, y: hy - 14, alpha: 0.75 });
+          this._spawnMinePuff(hx, hy);
           continue;
         }
 
@@ -320,73 +347,53 @@
           this.sound.playSfx('miss', 0.9);
           this.coreMood = 'hurt';
           this.coreMoodTimer = 0.55;
-          this.screenShake = 9;
-          this.shockwaves.push({ r: this.orbitR, maxR: this.orbitR + 95, color: '#f43f5e', alpha: 1 });
-          this._spawnParticles(hx, hy, '#f43f5e', 18);
-          this.popups.push({ text: 'BOOM!', sub: 'KENA RANJAU', color: '#f43f5e', x: hx, y: hy - 18, alpha: 1.2 });
+          this.screenShake = 8.5;
+          this._spawnHitRing(hx, hy, 8, 56, '#f43f5e', 3.4);
+          this._spawnPixelSparks(hx, hy, ang, 10);
+          this.popups.push({ text: 'BOOM!', color: '#f43f5e', x: hx, y: hy - 14, alpha: 0.95 });
           continue;
         }
 
         if (ev.kind === 'miss') {
           this.coreMood = 'hurt';
           this.coreMoodTimer = 0.42;
-          this.screenShake = Math.max(this.screenShake, 4.5);
-          this.popups.push({ text: 'MISS', sub: ev.subTag || '', color: '#f43f5e', x: hx, y: hy - 16, alpha: 1 });
+          this.screenShake = Math.max(this.screenShake, 4.0);
+          this.popups.push({ text: 'MISS', color: '#f43f5e', x: hx, y: hy - 12, alpha: 0.9 });
           continue;
         }
 
-        // Hit or bounce-rebound event
-        this.catchFlash = 0.9;
+        // Authentic Beatblock physical hit feedback: crisp hollow impact ring + pixel sparks + spinning deflection
+        this.catchFlash = 0.85;
         this.timingErrorAlpha = 0.95;
         this.coreMood = 'happy';
-        this.coreMoodTimer = 0.28;
+        this.coreMoodTimer = 0.24;
 
         const isBounceRebound = ev.kind === 'bounce-rebound';
-        const isPerfPlus = ev.tier === 'PERFECT+';
-        const isPerf = ev.tier === 'PERFECT' || isPerfPlus;
-        let color = isPerfPlus || this.judgment.overdriveActive
-          ? this.theme.accent
-          : (isPerf ? this.theme.primary : this.theme.secondary);
-        if (ev.noteType === 'inverse') color = '#c084fc';
-        else if (ev.noteType === 'side') color = '#fb923c';
-        else if (ev.noteType === 'bounce') color = this.theme.bounce;
+        const isPerf = ev.tier === 'PERFECT' || ev.tier === 'PERFECT+';
 
         if (ev.noteType === 'wave') {
-          this.screenShake = Math.max(this.screenShake, 8);
+          this.screenShake = Math.max(this.screenShake, 7);
           this.sound.playSfx(isPerf ? 'fever' : 'hitGood');
-          this.shockwaves.push({ r: this.orbitR, maxR: this.spawnR, color: this.theme.accent, alpha: 1 });
-          this._spawnRingBurst(this.theme.accent, 28);
+          this.polyPulses.push({ r: this.orbitR, sides: 10, rot: 0, alpha: 0.9, color: this.theme.fg });
         } else if (ev.noteType === 'bounce' || ev.noteType === 'inverse' || ev.noteType === 'side') {
-          this.sound.playSfx(isPerf ? 'spinTick' : 'hitGood', 0.86);
+          this.sound.playSfx(isPerf ? 'spinTick' : 'hitGood', 0.82);
         } else {
-          this.sound.playSfx(isPerf ? 'hitPerfect' : 'hitGood', 0.74);
+          this.sound.playSfx(isPerf ? 'hitPerfect' : 'hitGood', 0.72);
         }
 
-        if (!isBounceRebound && (ev.noteType === 'block' || ev.noteType === 'bounce' || ev.noteType === 'inverse' || ev.noteType === 'side')) {
-          this._spawnDeflectedBlock(ev.angle, color, ev.noteType === 'inverse' ? 'diamond' : 'square');
+        this._spawnHitRing(hx, hy, 4, isPerf ? 30 : 22, this.theme.fg, isPerf ? 2.6 : 2.0);
+        this._spawnPixelSparks(hx, hy, ang, isPerf ? 5 : 3);
+
+        if (!isBounceRebound) {
+          if (ev.noteType === 'block') this._spawnDeflectedBlock(ang, 'square');
+          else if (ev.noteType === 'bounce') this._spawnDeflectedBlock(ang, 'triangle');
+          else if (ev.noteType === 'inverse') this._spawnDeflectedBlock(ang, 'diamond');
+          else if (ev.noteType === 'side') this._spawnDeflectedBlock(ang, 'ibeam');
         }
 
-        this.shockwaves.push({ r: this.orbitR, maxR: this.orbitR + 38, color, alpha: 0.75 });
-        this._spawnParticles(hx, hy, color, isPerf ? 12 : 8, ev.noteType === 'block' || ev.noteType === 'inverse');
-        this.popups.push({ text: ev.tier, sub: ev.subTag || '', color, x: hx, y: hy - 16, alpha: 1 });
-
-        if (ev.justReadyOd) {
-          this.sound.playSfx('spinTick', 0.95);
-          this.milestones.push({
-            text: 'OVERDRIVE SIAP! (KLIK KANAN / SHIFT)',
-            color: this.theme.accent,
-            y: this.cy - this.orbitR - 58,
-            alpha: 1.6
-          });
-        } else if (ev.milestoneLabel) {
-          this.sound.playSfx('spinTick', 0.9);
-          this._spawnRingBurst(this.theme.secondary, 18);
-          this.milestones.push({
-            text: ev.milestoneLabel,
-            color: this.theme.secondary,
-            y: this.cy - this.orbitR - 58,
-            alpha: 1.4
-          });
+        if (ev.milestoneLabel) {
+          this.sound.playSfx('spinTick', 0.85);
+          this.polyPulses.push({ r: this.orbitR, sides: 8, rot: 0.2, alpha: 0.7, color: this.theme.fg });
         }
       }
 
@@ -395,45 +402,6 @@
         if (this.judgment.failed && !this.finished) {
           this._finishSong();
         }
-      }
-    }
-
-    _spawnParticles(x, y, color, count, square = false) {
-      if (this.particles.length >= 90) return;
-      const allow = Math.min(count, 90 - this.particles.length);
-      for (let i = 0; i < allow; i++) {
-        const ang = (Math.PI * 2 * i) / allow + (Math.random() - 0.5) * 0.45;
-        const spd = 95 + Math.random() * 210;
-        this.particles.push({
-          x,
-          y,
-          vx: Math.cos(ang) * spd,
-          vy: Math.sin(ang) * spd,
-          r: 2.5 + Math.random() * 3.5,
-          color,
-          square,
-          alpha: 1
-        });
-      }
-    }
-
-    _spawnRingBurst(color, count) {
-      for (let i = 0; i < count; i++) {
-        if (this.particles.length >= 90) break;
-        const ang = (Math.PI * 2 * i) / count;
-        const x = this.cx + Math.cos(ang) * this.orbitR;
-        const y = this.cy + Math.sin(ang) * this.orbitR;
-        const spd = 120 + Math.random() * 170;
-        this.particles.push({
-          x,
-          y,
-          vx: Math.cos(ang) * spd,
-          vy: Math.sin(ang) * spd,
-          r: 3 + Math.random() * 3,
-          color,
-          square: true,
-          alpha: 1
-        });
       }
     }
 
@@ -465,6 +433,18 @@
       this.onFinish(this.judgment.getResultSummary());
     }
 
+    _isTenseUpcoming(songTime) {
+      for (let i = 0; i < this.notes.length; i++) {
+        const n = this.notes[i];
+        if (n.judged) continue;
+        if (n.time - songTime > 0.44) break;
+        if ((n.type === 'side' || n.type === 'minehold') && n.time - songTime >= -0.05) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     _tick(nowMs) {
       if (!this.running || this.paused || this.finished) return;
 
@@ -478,22 +458,29 @@
       if (this.keysDown.has('ArrowLeft') || this.keysDown.has('KeyA')) {
         this.paddle.applyKeyboardSteer(-1, dt, songTime);
         this.paddleTrail.push({ angle: this.paddle.angle, alpha: 0.9 });
-        if (this.paddleTrail.length > 16) this.paddleTrail.shift();
+        if (this.paddleTrail.length > 10) this.paddleTrail.shift();
       }
       if (this.keysDown.has('ArrowRight') || this.keysDown.has('KeyD')) {
         this.paddle.applyKeyboardSteer(1, dt, songTime);
         this.paddleTrail.push({ angle: this.paddle.angle, alpha: 0.9 });
-        if (this.paddleTrail.length > 16) this.paddleTrail.shift();
+        if (this.paddleTrail.length > 10) this.paddleTrail.shift();
       }
 
       this.paddle.stepRecoil(dt);
 
+      // Section palette switching synchronized with song phrases
+      const secIdx = this.chart.getSectionIndexAt(songTime);
+      if (secIdx !== this.currentSectionIdx) {
+        this.currentSectionIdx = secIdx;
+        this.theme = getSectionTheme(this.themeSeed, secIdx);
+        this.polyPulses.push({ r: this.orbitR, sides: 10, rot: songTime * 0.2, alpha: 0.65, color: this.theme.fg });
+      }
+
       const odStatus = this.judgment.updateOverdrive(dt);
       if (odStatus === 'auto-activated') {
         this.sound.playSfx('fever');
-        this.shockwaves.push({ r: this.vinylR, maxR: this.spawnR, color: this.theme.accent, alpha: 1 });
-        this._spawnRingBurst(this.theme.accent, 24);
-        this.milestones.push({ text: 'AURORA OVERDRIVE x2!', color: this.theme.accent, y: this.cy - this.orbitR - 58, alpha: 1.5 });
+        this.polyPulses.push({ r: this.orbitR, sides: 8, rot: 0, alpha: 0.85, color: this.theme.fg });
+        this.milestones.push({ text: 'OVERDRIVE x2', color: this.theme.fg, y: this.cy - this.orbitR - 46, alpha: 1.3 });
       }
       if ((this.judgment.overdriveActive || this.judgment.overdriveReady) && nowMs - this._lastHudEmitMs > 110) {
         this._emitHud();
@@ -503,10 +490,10 @@
       if (this.blinkTimer <= 0) {
         if (!this.isBlinking) {
           this.isBlinking = true;
-          this.blinkTimer = 0.11;
+          this.blinkTimer = 0.10;
         } else {
           this.isBlinking = false;
-          this.blinkTimer = 2.2 + Math.random() * 2.4;
+          this.blinkTimer = 2.4 + Math.random() * 2.5;
         }
       }
       if (this.coreMoodTimer > 0) {
@@ -518,10 +505,12 @@
         const beatIdx = Math.floor(((songTime - this.beatOffset) * this.bpm) / 60);
         if (beatIdx > this.lastBeatIndex) {
           this.lastBeatIndex = beatIdx;
-          this.radarPulses.push({
-            r: this.orbitR,
-            alpha: this.judgment.overdriveActive ? 0.36 : 0.18,
-            color: this.judgment.overdriveActive ? this.theme.accent : this.theme.secondary
+          this.polyPulses.push({
+            r: this.orbitR * 1.15,
+            sides: beatIdx % 2 === 0 ? 8 : 10,
+            rot: beatIdx * 0.15,
+            alpha: this.judgment.overdriveActive ? 0.36 : 0.20,
+            color: this.theme.fg
           });
         }
       }
@@ -535,36 +524,47 @@
         return;
       }
 
-      this.slashFlash = Math.max(0, this.slashFlash - dt * 5.8);
-      this.catchFlash = Math.max(0, this.catchFlash - dt * 4.8);
+      this.catchFlash = Math.max(0, this.catchFlash - dt * 5.0);
       this.screenShake = Math.max(0, this.screenShake - dt * 28);
       this.timingErrorAlpha = Math.max(0, this.timingErrorAlpha - dt * 1.1);
-      if (songTime >= 0) {
-        this.vinylRotation += (this.bpm / 60) * dt * (this.judgment.overdriveActive ? 0.85 : 0.45);
-      }
 
       const spec = this.sound.getEnergySpectrum();
       const beatPhase = Math.max(0, (((songTime - this.beatOffset) * this.bpm) / 60) % 1);
-      const pulse = Math.pow(1 - beatPhase, 2.5);
-      const camZoom = 1 + pulse * 0.011 + spec.bass * 0.012 + this.catchFlash * 0.008;
+      const pulse = Math.pow(1 - beatPhase, 2.6);
+
+      // Smooth dynamic camera zoom & pan
+      const camTarget = this.chart.getCameraAt(songTime);
+      const camLerp = clamp(dt * 4.5, 0.04, 1);
+      this.camZoomCur += (camTarget.zoom - this.camZoomCur) * camLerp;
+      this.camPanX += (camTarget.panX - this.camPanX) * camLerp;
+      this.camPanY += (camTarget.panY - this.camPanY) * camLerp;
+      const totalZoom = this.camZoomCur + pulse * 0.012 + spec.bass * 0.008;
 
       ctx.save();
       ctx.scale(this.dpr, this.dpr);
+
+      // Background & static edge oscilloscopes rendered in screen space
+      this._renderBackdrop(ctx, w, h, songTime, dt, pulse);
+
+      // Camera-transformed playfield
+      ctx.save();
       if (this.screenShake > 0.15) {
         ctx.translate((Math.random() - 0.5) * this.screenShake, (Math.random() - 0.5) * this.screenShake);
       }
-      ctx.translate(this.cx, this.cy);
-      ctx.scale(camZoom, camZoom);
+      ctx.translate(this.cx + this.camPanX, this.cy + this.camPanY);
+      ctx.scale(totalZoom, totalZoom);
       ctx.translate(-this.cx, -this.cy);
 
-      this._renderBackdrop(ctx, w, h, songTime, dt, spec, pulse);
-      this._renderOrbitRing(ctx, songTime, pulse);
-      this._renderAimLockGlint(ctx, songTime);
-      this._renderAuraCoreCenter(ctx, spec, pulse);
-      this._renderIncomingNotes(ctx, songTime);
-      this._renderPaddle(ctx, dt);
+      this._renderOrbitGuides(ctx, songTime, pulse);
+      this._renderNotes(ctx, songTime);
+      this._renderCrankyCore(ctx, songTime, pulse);
+      this._renderPaddles(ctx, dt);
       this._renderEffects(ctx, dt);
-      this._renderTimingMeter(ctx, w, h);
+      ctx.restore();
+
+      // Screen-space minimalist Beatblock HUD overlays
+      this._renderOscilloscopes(ctx, w, h);
+      this._renderComboAndTiming(ctx, w, h);
       this._renderCustomReticle(ctx);
       this._renderLeadIn(ctx, songTime);
 
@@ -572,330 +572,334 @@
       this.rafId = requestAnimationFrame(this._loop);
     }
 
-    _renderBackdrop(ctx, w, h, songTime, dt, spec, pulse) {
+    _drawPolygon(ctx, cx, cy, r, sides, rot) {
+      ctx.beginPath();
+      for (let v = 0; v < sides; v++) {
+        const va = rot + (v * Math.PI * 2) / sides;
+        const vx = cx + Math.cos(va) * r;
+        const vy = cy + Math.sin(va) * r;
+        if (v === 0) ctx.moveTo(vx, vy);
+        else ctx.lineTo(vx, vy);
+      }
+      ctx.closePath();
+    }
+
+    _renderBackdrop(ctx, w, h, songTime, dt, pulse) {
       ctx.fillStyle = this.theme.bg;
-      ctx.fillRect(-30, -30, w + 60, h + 60);
+      ctx.fillRect(0, 0, w, h);
 
       if (this.coverImg) {
         ctx.save();
-        ctx.globalAlpha = this.judgment.overdriveActive ? 0.20 : 0.13;
+        ctx.globalAlpha = 0.08;
         const scale = Math.max(w / this.coverImg.width, h / this.coverImg.height);
         const dw = this.coverImg.width * scale;
         const dh = this.coverImg.height * scale;
         ctx.drawImage(this.coverImg, (w - dw) * 0.5, (h - dh) * 0.5, dw, dh);
         ctx.restore();
 
-        const dark = ctx.createRadialGradient(this.cx, this.cy, this.orbitR, this.cx, this.cy, Math.max(w, h) * 0.65);
-        dark.addColorStop(0, 'rgba(5, 8, 15, 0.50)');
-        dark.addColorStop(1, 'rgba(5, 8, 15, 0.94)');
-        ctx.fillStyle = dark;
-        ctx.fillRect(-30, -30, w + 60, h + 60);
+        const vig = ctx.createRadialGradient(this.cx, this.cy, this.orbitR, this.cx, this.cy, Math.max(w, h) * 0.65);
+        vig.addColorStop(0, 'rgba(0, 0, 0, 0.25)');
+        vig.addColorStop(1, 'rgba(0, 0, 0, 0.85)');
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, w, h);
       }
 
-      // Rotating geometric Beatblock background octagon rings
+      // Rotating concentric Beatblock octagon & decagon beat-rings
       ctx.save();
-      ctx.translate(this.cx, this.cy);
-      ctx.rotate(songTime * 0.14);
       ctx.strokeStyle = this.theme.grid;
-      ctx.lineWidth = 1.5;
-      for (const scalePoly of [1.8, 3.1]) {
-        const polyR = this.orbitR * scalePoly + pulse * 6;
-        ctx.beginPath();
-        for (let v = 0; v < 8; v++) {
-          const va = (v * Math.PI) / 4;
-          const vx = Math.cos(va) * polyR;
-          const vy = Math.sin(va) * polyR;
-          if (v === 0) ctx.moveTo(vx, vy);
-          else ctx.lineTo(vx, vy);
+      ctx.lineWidth = 1.6;
+      const baseRot = songTime * 0.16;
+      this._drawPolygon(ctx, this.cx + this.camPanX * 0.4, this.cy + this.camPanY * 0.4, this.orbitR * 2.1 + pulse * 8, 8, baseRot);
+      ctx.stroke();
+      this._drawPolygon(ctx, this.cx + this.camPanX * 0.25, this.cy + this.camPanY * 0.25, this.orbitR * 3.4 + pulse * 11, 10, -baseRot * 0.7);
+      ctx.stroke();
+
+      for (let i = this.polyPulses.length - 1; i >= 0; i--) {
+        const pp = this.polyPulses[i];
+        pp.r += 235 * dt;
+        pp.alpha -= dt * 0.42;
+        if (pp.alpha <= 0 || pp.r > Math.max(w, h) * 0.72) {
+          this.polyPulses.splice(i, 1);
+          continue;
         }
-        ctx.closePath();
+        ctx.globalAlpha = pp.alpha;
+        ctx.strokeStyle = pp.color;
+        ctx.lineWidth = 1.8;
+        this._drawPolygon(ctx, this.cx, this.cy, pp.r, pp.sides, pp.rot);
         ctx.stroke();
       }
       ctx.restore();
-
-      if (this.judgment.overdriveActive || this.paddle.dualActive || spec.bass > 0.52) {
-        const beamCount = 6;
-        const beamAlpha = this.judgment.overdriveActive ? 0.09 : clamp((spec.bass - 0.50) * 0.14, 0.04, 0.08);
-        ctx.save();
-        ctx.globalAlpha = beamAlpha;
-        ctx.fillStyle = this.judgment.overdriveActive ? this.theme.accent : this.theme.secondary;
-        for (let b = 0; b < beamCount; b++) {
-          const a = songTime * 0.45 + (b * Math.PI * 2) / beamCount;
-          ctx.beginPath();
-          ctx.moveTo(this.cx, this.cy);
-          ctx.arc(this.cx, this.cy, this.spawnR * 1.25, a - 0.07, a + 0.07);
-          ctx.closePath();
-          ctx.fill();
-        }
-        ctx.restore();
-      }
-
-      const maxStarR = Math.max(w, h) * 0.68;
-      const spdMult = (this.judgment.overdriveActive ? 2.4 : 1.0) * (1 + spec.bass * 1.4);
-      const starCols = [this.theme.primary, this.theme.secondary, this.theme.accent];
-      for (const s of this.stars) {
-        s.dist += s.spd * dt * spdMult;
-        if (s.dist > 1.05) {
-          s.dist = 0.15;
-          s.angle = Math.random() * Math.PI * 2;
-        }
-        const sr = this.orbitR + s.dist * (maxStarR - this.orbitR);
-        const sx = this.cx + Math.cos(s.angle) * sr;
-        const sy = this.cy + Math.sin(s.angle) * sr;
-        ctx.globalAlpha = Math.min(0.60, s.dist * 0.72) * (this.judgment.overdriveActive ? 1.0 : 0.58);
-        ctx.fillStyle = starCols[s.hueIdx];
-        ctx.beginPath();
-        ctx.arc(sx, sy, s.size * (0.6 + s.dist * 0.6), 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-
-      for (let i = this.radarPulses.length - 1; i >= 0; i--) {
-        const rp = this.radarPulses[i];
-        rp.r += 240 * dt;
-        rp.alpha -= dt * 0.36;
-        if (rp.alpha <= 0 || rp.r > this.spawnR * 1.15) {
-          this.radarPulses.splice(i, 1);
-          continue;
-        }
-        ctx.save();
-        ctx.globalAlpha = rp.alpha;
-        ctx.beginPath();
-        ctx.arc(this.cx, this.cy, rp.r, 0, Math.PI * 2);
-        ctx.strokeStyle = rp.color;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-        ctx.restore();
-      }
     }
 
-    _renderOrbitRing(ctx, songTime, pulse) {
-      const outerR = Math.min(this.spawnR * 0.85, this.orbitR * 2.8);
+    _renderOscilloscopes(ctx, w, h) {
+      const analyser = this.sound && this.sound.analyser;
+      if (!analyser) return;
+      const len = analyser.fftSize || 256;
+      if (!this.oscBuf || this.oscBuf.length !== len) {
+        this.oscBuf = new Uint8Array(len);
+      }
+      analyser.getByteTimeDomainData(this.oscBuf);
 
-      // Clean outer runway perimeter + live song progress ring
+      ctx.save();
+      ctx.strokeStyle = this.theme.fg;
+      ctx.globalAlpha = 0.20;
+      ctx.lineWidth = 1.6;
+
+      const stepX = w / (len - 1);
+      for (const baseY of [28, h - 28]) {
+        ctx.beginPath();
+        for (let i = 0; i < len; i += 2) {
+          const v = (this.oscBuf[i] - 128) / 128;
+          const x = i * stepX;
+          const y = baseY + v * 16;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    _renderOrbitGuides(ctx, songTime, pulse) {
+      // Subtle outer runway progress ring
+      const outerR = Math.min(this.spawnR * 0.88, this.orbitR * 3.1);
+      ctx.save();
       ctx.beginPath();
       ctx.arc(this.cx, this.cy, outerR, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = this.theme.grid;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
 
       if (songTime > 0 && this.duration > 0) {
-        const songProg = clamp(songTime / this.duration, 0, 1);
+        const prog = clamp(songTime / this.duration, 0, 1);
         ctx.beginPath();
-        ctx.arc(this.cx, this.cy, outerR, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * songProg);
-        ctx.strokeStyle = this.judgment.overdriveActive ? this.theme.accent : this.theme.primary;
-        ctx.globalAlpha = 0.28;
-        ctx.lineWidth = 2.5;
+        ctx.arc(this.cx, this.cy, outerR, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * prog);
+        ctx.strokeStyle = this.theme.fg;
+        ctx.globalAlpha = 0.30;
+        ctx.lineWidth = 2.4;
         ctx.stroke();
-        ctx.globalAlpha = 1;
       }
 
-      // Main judgment orbit ring hugging the paddle
+      // Faint inner orbit guide
+      ctx.globalAlpha = 0.22;
       ctx.beginPath();
-      ctx.arc(this.cx, this.cy, this.orbitR + pulse * 2.2, 0, Math.PI * 2);
-      ctx.strokeStyle = this.paddle.dualActive
-        ? 'rgba(255, 209, 102, 0.45)'
-        : (this.judgment.overdriveActive ? 'rgba(255, 209, 102, 0.35)' : 'rgba(255, 255, 255, 0.22)');
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
-    }
-
-    _renderAimLockGlint(ctx, songTime) {
-      let nextNote = null;
-      for (const n of this.notes) {
-        if (n.judged || n.type === 'wave' || n.type === 'hold' || n.type === 'mine') continue;
-        const targetT = (n.type === 'bounce' && n.bounceStage === 1) ? n.reboundTime : n.time;
-        const dt = targetT - songTime;
-        if (dt > 0.34) break;
-        if (dt >= -0.04) {
-          nextNote = n;
-          break;
-        }
-      }
-      if (!nextNote) return;
-
-      const targetAng = nextNote.type === 'inverse'
-        ? nextNote.exitAngle
-        : ((nextNote.type === 'bounce' && nextNote.bounceStage === 1) ? nextNote.reboundAngle : nextNote.angle);
-      const aligned = this.paddle.coversAngle(targetAng, 1.15);
-      if (!aligned) return;
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(this.cx, this.cy, this.orbitR, targetAng - 0.18, targetAng + 0.18);
-      ctx.strokeStyle = nextNote.type === 'inverse'
-        ? 'rgba(192, 132, 252, 0.72)'
-        : (nextNote.type === 'side' ? 'rgba(251, 146, 60, 0.72)' : 'rgba(255, 255, 255, 0.38)');
-      ctx.lineWidth = 14;
-      ctx.lineCap = 'round';
+      ctx.arc(this.cx, this.cy, this.orbitR + pulse * 1.5, 0, Math.PI * 2);
+      ctx.strokeStyle = this.theme.fg;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
       ctx.restore();
     }
 
-    _renderAuraCoreCenter(ctx, spec, pulse) {
+    _renderCrankyCore(ctx, songTime, pulse) {
       const coreX = this.cx + this.paddle.coreOffsetX;
       const coreY = this.cy + this.paddle.coreOffsetY;
+      const coreR = this.vinylR * (1 + pulse * 0.05);
 
-      // Subtle compact radial EQ halo hugging core
-      if (spec.bins) {
-        const bars = 48;
-        for (let i = 0; i < bars; i++) {
-          const ang = (Math.PI * 2 * i) / bars - Math.PI * 0.5;
-          const v = (spec.bins[i % spec.bins.length] || 0) / 255;
-          const len = 3 + v * Math.max(8, (this.orbitR - this.vinylR) * 0.42);
-          const r0 = this.vinylR + 5;
-          const r1 = r0 + len;
-          ctx.strokeStyle = this.judgment.overdriveActive ? this.theme.accent : (i % 2 === 0 ? this.theme.primary : this.theme.secondary);
-          ctx.globalAlpha = 0.42;
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(coreX + Math.cos(ang) * r0, coreY + Math.sin(ang) * r0);
-          ctx.lineTo(coreX + Math.cos(ang) * r1, coreY + Math.sin(ang) * r1);
-          ctx.stroke();
-        }
-        ctx.globalAlpha = 1;
-      }
-
-      // Overdrive Charge Arc around core edge
+      // Subtle overdrive progress halo hugging Cranky
       if (this.judgment.overdrive > 0) {
         const pct = clamp(this.judgment.overdrive / 100, 0, 1);
         ctx.beginPath();
-        ctx.arc(coreX, coreY, this.vinylR + 4, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * pct);
-        ctx.strokeStyle = (this.judgment.overdriveActive || this.judgment.overdriveReady) ? this.theme.accent : this.theme.primary;
-        ctx.lineWidth = 3;
-        ctx.lineCap = 'round';
+        ctx.arc(coreX, coreY, coreR + 6, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * pct);
+        ctx.strokeStyle = this.theme.accent;
+        ctx.globalAlpha = 0.65;
+        ctx.lineWidth = 2.6;
         ctx.stroke();
+        ctx.globalAlpha = 1;
       }
 
-      const coreR = this.vinylR * (1 + pulse * 0.06);
+      // Crisp 2-color Beatblock Cranky body (NO mouth!)
       ctx.save();
       ctx.beginPath();
       ctx.arc(coreX, coreY, coreR, 0, Math.PI * 2);
-      ctx.clip();
-
-      ctx.save();
-      ctx.translate(coreX, coreY);
-      ctx.rotate(this.vinylRotation);
-      if (this.coverImg) {
-        const s = (coreR * 2) / Math.min(this.coverImg.width, this.coverImg.height);
-        ctx.globalAlpha = 0.45;
-        ctx.drawImage(this.coverImg, -this.coverImg.width * s * 0.5, -this.coverImg.height * s * 0.5, this.coverImg.width * s, this.coverImg.height * s);
-      }
-      ctx.restore();
-
-      const gFace = ctx.createRadialGradient(coreX, coreY, coreR * 0.1, coreX, coreY, coreR);
-      gFace.addColorStop(0, this.coreMood === 'hurt' ? 'rgba(127, 29, 29, 0.76)' : 'rgba(13, 24, 42, 0.68)');
-      gFace.addColorStop(1, 'rgba(5, 8, 15, 0.90)');
-      ctx.fillStyle = gFace;
-      ctx.fillRect(coreX - coreR, coreY - coreR, coreR * 2, coreR * 2);
-      ctx.restore();
-
-      ctx.beginPath();
-      ctx.arc(coreX, coreY, coreR, 0, Math.PI * 2);
-      ctx.strokeStyle = this.coreMood === 'hurt'
-        ? '#f43f5e'
-        : (this.judgment.overdriveActive ? this.theme.accent : '#ffffff');
-      ctx.lineWidth = 3;
+      ctx.fillStyle = this.coreMood === 'hurt' ? '#fda4af' : this.theme.fg;
+      ctx.fill();
+      ctx.lineWidth = 3.8;
+      ctx.strokeStyle = this.coreMood === 'hurt' ? '#881337' : this.theme.stroke;
       ctx.stroke();
 
-      // Cranky-style expressive eyes looking directly toward paddle.angle
-      const lookX = Math.cos(this.paddle.angle) * (coreR * 0.12);
-      const lookY = Math.sin(this.paddle.angle) * (coreR * 0.10);
+      // Dynamic eye tracking shifted gently toward primary paddle angle
+      const lookX = Math.cos(this.paddle.angle) * (coreR * 0.16);
+      const lookY = Math.sin(this.paddle.angle) * (coreR * 0.14);
       const ex = coreX + lookX;
       const ey = coreY + lookY;
-      const eyeSpread = coreR * 0.28;
-      const eyeColor = this.coreMood === 'hurt'
-        ? '#fda4af'
-        : (this.judgment.overdriveActive ? this.theme.accent : '#f8fafc');
+      const eyeSpread = coreR * 0.25;
+      const eyeCol = this.coreMood === 'hurt' ? '#881337' : this.theme.stroke;
 
-      ctx.save();
-      ctx.strokeStyle = eyeColor;
-      ctx.fillStyle = eyeColor;
-      ctx.lineWidth = 2.6;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
+      ctx.strokeStyle = eyeCol;
+      ctx.fillStyle = eyeCol;
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'square';
+      ctx.lineJoin = 'miter';
+
+      const tense = this.coreMood !== 'hurt' && this._isTenseUpcoming(songTime);
+      const happy = this.coreMood !== 'hurt' && !tense && (this.judgment.combo >= 25 || this.coreMood === 'happy' || this.judgment.overdriveActive);
 
       if (this.coreMood === 'hurt') {
+        // Hurt wince: > <
         for (const s of [-1, 1]) {
           const cxE = ex + s * eyeSpread;
           ctx.beginPath();
-          ctx.moveTo(cxE - s * 5, ey - 5);
-          ctx.lineTo(cxE + s * 3, ey - 1);
-          ctx.lineTo(cxE - s * 5, ey + 4);
+          ctx.moveTo(cxE - s * 5.5, ey - 5.5);
+          ctx.lineTo(cxE + s * 3.0, ey);
+          ctx.lineTo(cxE - s * 5.5, ey + 5.5);
           ctx.stroke();
         }
       } else if (this.isBlinking) {
+        // Blink: - -
         for (const s of [-1, 1]) {
           ctx.beginPath();
-          ctx.moveTo(ex + s * eyeSpread - 5, ey - 2);
-          ctx.lineTo(ex + s * eyeSpread + 5, ey - 2);
+          ctx.moveTo(ex + s * eyeSpread - 4.5, ey);
+          ctx.lineTo(ex + s * eyeSpread + 4.5, ey);
           ctx.stroke();
         }
-      } else if (this.coreMood === 'happy' || this.judgment.overdriveActive) {
+      } else if (tense) {
+        // Surprised / Tense: O O
         for (const s of [-1, 1]) {
           ctx.beginPath();
-          ctx.arc(ex + s * eyeSpread, ey + 1, 5.5, Math.PI * 1.12, Math.PI * 1.88);
+          ctx.rect(ex + s * eyeSpread - 4, ey - 6.5, 8, 13);
+          ctx.stroke();
+        }
+      } else if (happy) {
+        // Happy high-combo: ^ ^
+        for (const s of [-1, 1]) {
+          const cxE = ex + s * eyeSpread;
+          ctx.beginPath();
+          ctx.moveTo(cxE - 5.5, ey + 3.5);
+          ctx.lineTo(cxE, ey - 4.5);
+          ctx.lineTo(cxE + 5.5, ey + 3.5);
           ctx.stroke();
         }
       } else {
+        // Neutral classic Cranky vertical bars: | |
         for (const s of [-1, 1]) {
-          ctx.beginPath();
-          ctx.roundRect(ex + s * eyeSpread - 3.2, ey - 7, 6.4, 11, 3.2);
-          ctx.fill();
+          ctx.fillRect(ex + s * eyeSpread - 2.3, ey - 7.5, 4.6, 15);
         }
-      }
-
-      ctx.beginPath();
-      if (this.coreMood === 'hurt') {
-        ctx.arc(ex, ey + 10, 3.5, 0, Math.PI * 2);
-        ctx.stroke();
-      } else {
-        ctx.arc(ex, ey + 7, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
-        ctx.stroke();
       }
       ctx.restore();
     }
 
-    _renderIncomingNotes(ctx, songTime) {
-      const upcoming = [];
-      for (const n of this.notes) {
-        if (n.judged || n.type === 'wave' || n.type === 'mine' || n.type === 'inverse' || n.bounceStage === 1) continue;
-        const dt = n.time - songTime;
-        if (dt > this.approachSec) break;
-        if (dt >= -0.05) upcoming.push(n);
-      }
-      if (upcoming.length >= 2) {
-        ctx.save();
-        ctx.setLineDash([4, 6]);
-        ctx.lineWidth = 1.4;
-        for (let i = 0; i < upcoming.length - 1; i++) {
-          const a = upcoming[i];
-          const b = upcoming[i + 1];
-          const ra = this.orbitR + OrbitalMath.approachCurve(Math.max(0, (a.time - songTime) / this.approachSec)) * (this.spawnR - this.orbitR);
-          const rb = this.orbitR + OrbitalMath.approachCurve(Math.max(0, (b.time - songTime) / this.approachSec)) * (this.spawnR - this.orbitR);
-          const angA = a.type === 'hold' ? a.endAngle : a.angle;
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
-          ctx.beginPath();
-          ctx.moveTo(this.cx + Math.cos(angA) * ra, this.cy + Math.sin(angA) * ra);
-          ctx.lineTo(this.cx + Math.cos(b.angle) * rb, this.cy + Math.sin(b.angle) * rb);
-          ctx.stroke();
+    _renderPaddles(ctx, dt) {
+      const halfArc = this.paddle.widthRad * 0.5;
+      const renderR = this.orbitR + this.paddle.recoilPos;
+      const angles = this.paddle.getPaddleAngles();
+      const coreR = this.vinylR;
+
+      // Subtle motion-smear trail on primary paddle
+      for (let i = this.paddleTrail.length - 1; i >= 0; i--) {
+        const tr = this.paddleTrail[i];
+        tr.alpha -= dt * 7.0;
+        if (tr.alpha <= 0) {
+          this.paddleTrail.splice(i, 1);
+          continue;
         }
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(this.cx, this.cy, renderR, tr.angle - halfArc * 0.9, tr.angle + halfArc * 0.9);
+        ctx.strokeStyle = this.theme.fg;
+        ctx.globalAlpha = tr.alpha * 0.16;
+        ctx.lineWidth = 10;
+        ctx.lineCap = 'butt';
+        ctx.stroke();
         ctx.restore();
       }
 
+      // Draw double-line radial stem ONLY for primary paddle (index 0)
+      const pAng = angles[0];
+      const perpX = -Math.sin(pAng) * 3.8;
+      const perpY = Math.cos(pAng) * 3.8;
+      const x0 = this.cx + this.paddle.coreOffsetX + Math.cos(pAng) * (coreR - 1);
+      const y0 = this.cy + this.paddle.coreOffsetY + Math.sin(pAng) * (coreR - 1);
+      const x1 = this.cx + Math.cos(pAng) * (renderR - 5);
+      const y1 = this.cy + Math.sin(pAng) * (renderR - 5);
+
+      ctx.save();
+      ctx.strokeStyle = this.theme.fg;
+      ctx.lineWidth = 6.5;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+
+      ctx.strokeStyle = this.theme.stroke;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(x0 + perpX, y0 + perpY);
+      ctx.lineTo(x1 + perpX, y1 + perpY);
+      ctx.moveTo(x0 - perpX, y0 - perpY);
+      ctx.lineTo(x1 - perpX, y1 - perpY);
+      ctx.stroke();
+      ctx.restore();
+
+      // Render all active paddles (index 0 primary, index 1/2 floating mirror arcs)
+      for (let i = angles.length - 1; i >= 0; i--) {
+        this._drawSinglePaddleArc(ctx, angles[i], renderR, halfArc, i === 0);
+      }
+    }
+
+    _drawSinglePaddleArc(ctx, angle, renderR, halfArc, isPrimary) {
+      const startA = angle - halfArc;
+      const endA = angle + halfArc;
+
+      ctx.save();
+      ctx.lineCap = 'butt';
+
+      // Crisp outer contrast casing
+      ctx.beginPath();
+      ctx.arc(this.cx, this.cy, renderR, startA - 0.02, endA + 0.02);
+      ctx.lineWidth = 17 + this.catchFlash * 2.5;
+      ctx.strokeStyle = this.theme.stroke;
+      ctx.stroke();
+
+      // Solid high-contrast paddle body
+      ctx.beginPath();
+      ctx.arc(this.cx, this.cy, renderR, startA, endA);
+      ctx.lineWidth = 11.5 + this.catchFlash * 2.2;
+      ctx.strokeStyle = isPrimary ? this.theme.fg : this.theme.accent;
+      ctx.stroke();
+
+      // Subtle inner edge rim flare on inverse back catch or side sweep
+      if (isPrimary && this.paddle.backFlare > 0.08) {
+        ctx.beginPath();
+        ctx.arc(this.cx, this.cy, Math.max(14, renderR - 7), startA, endA);
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = '#e9d5ff';
+        ctx.stroke();
+      }
+      if (isPrimary && this.paddle.sideFlare > 0.08) {
+        for (const edgeAng of [startA, endA]) {
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.arc(this.cx + Math.cos(edgeAng) * renderR, this.cy + Math.sin(edgeAng) * renderR, 5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    _renderNotes(ctx, songTime) {
       for (let i = this.notes.length - 1; i >= 0; i--) {
         const n = this.notes[i];
         if (n.judged) continue;
 
         if (n.type === 'bounce') {
           if (n.bounceStage === 1 || (n.time - songTime <= this.approachSec)) {
-            this._renderBounce(ctx, n, songTime);
+            this._renderBounceTriangle(ctx, n, songTime);
           }
           continue;
         }
 
         const dt = n.time - songTime;
         if (dt > this.approachSec) continue;
+
+        if (n.type === 'hold') {
+          this._renderHoldRibbon(ctx, n, songTime);
+          continue;
+        }
+
+        if (n.type === 'minehold') {
+          this._renderMineHoldRibbon(ctx, n, songTime);
+          continue;
+        }
 
         if (n.type === 'wave') {
           const prog = 1 - Math.max(0, dt / this.approachSec);
@@ -905,26 +909,15 @@
           ctx.beginPath();
           ctx.arc(this.cx, this.cy, Math.max(this.orbitR * 0.7, r), 0, Math.PI * 2);
           ctx.strokeStyle = this.theme.accent;
-          ctx.lineWidth = 4.5;
+          ctx.lineWidth = 4;
           ctx.stroke();
-
-          ctx.font = '800 12.5px "Plus Jakarta Sans", sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillStyle = this.theme.accent;
-          ctx.fillText('KLIK / SPASI GELOMBANG!', this.cx, this.cy - Math.max(this.orbitR, r) - 10);
           ctx.restore();
           continue;
         }
 
-        if (n.type === 'hold') {
-          this._renderHold(ctx, n, songTime);
-          continue;
-        }
-
         const u = dt / this.approachSec;
-
         if (n.type === 'inverse') {
-          this._renderInverse(ctx, n, u);
+          this._renderInverseDiamond(ctx, n, u);
           continue;
         }
 
@@ -932,162 +925,63 @@
         const r = this.orbitR + curvedU * (this.spawnR - this.orbitR);
         const x = this.cx + Math.cos(n.angle) * r;
         const y = this.cy + Math.sin(n.angle) * r;
-        const fade = clamp((1.05 - u) * 3.0, 0.2, 1);
+        const fade = clamp((1.05 - u) * 3.2, 0.25, 1);
 
         if (n.type === 'mine') {
           this._renderMine(ctx, x, y, n.angle, fade, songTime);
-          continue;
+        } else if (n.type === 'side') {
+          this._renderSideIBeam(ctx, x, y, n, fade);
+        } else {
+          this._renderStandardBlock(ctx, x, y, n.angle, fade);
         }
-
-        ctx.save();
-        ctx.globalAlpha = fade;
-
-        if (n.type === 'side') {
-          const arrowR = this.orbitR + 14;
-          const sweepSpan = 0.26 * (n.direction || 1);
-          ctx.strokeStyle = 'rgba(251, 146, 60, 0.72)';
-          ctx.lineWidth = 3;
-          ctx.beginPath();
-          ctx.arc(this.cx, this.cy, arrowR, Math.min(n.angle, n.angle + sweepSpan), Math.max(n.angle, n.angle + sweepSpan));
-          ctx.stroke();
-
-          ctx.translate(x, y);
-          ctx.rotate(n.angle + (n.direction > 0 ? Math.PI * 0.5 : -Math.PI * 0.5));
-          ctx.fillStyle = '#fb923c';
-          ctx.strokeStyle = '#fef3c7';
-          ctx.lineWidth = 2.4;
-          ctx.beginPath();
-          ctx.moveTo(13, 0);
-          ctx.lineTo(-8, -9.5);
-          ctx.lineTo(-3.5, 0);
-          ctx.lineTo(-8, 9.5);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-          ctx.restore();
-          continue;
-        }
-
-        // Standard Beatblock rounded Block with crisp black arcade rim & white center
-        const tailR = r + 24;
-        const col = this.judgment.overdriveActive
-          ? this.theme.accent
-          : (n.band === 'low' ? this.theme.primary : this.theme.secondary);
-        ctx.strokeStyle = col;
-        ctx.globalAlpha = fade * 0.45;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(this.cx + Math.cos(n.angle) * tailR, this.cy + Math.sin(n.angle) * tailR);
-        ctx.lineTo(x, y);
-        ctx.stroke();
-        ctx.globalAlpha = fade;
-
-        ctx.translate(x, y);
-        ctx.rotate(n.angle);
-        ctx.fillStyle = col;
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.roundRect(-11, -11, 22, 22, 4.5);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(-3.5, -3.5, 7, 7);
-        ctx.restore();
       }
     }
 
-    _renderBounce(ctx, n, songTime) {
-      let x;
-      let y;
-      let rot;
-      let fade = 1;
-
-      if (n.bounceStage === 0) {
-        const u = (n.time - songTime) / this.approachSec;
-        const curvedU = OrbitalMath.approachCurve(Math.max(-0.08, u));
-        const r = this.orbitR + curvedU * (this.spawnR - this.orbitR);
-        x = this.cx + Math.cos(n.angle) * r;
-        y = this.cy + Math.sin(n.angle) * r;
-        rot = n.angle;
-        fade = clamp((1.05 - u) * 3.0, 0.25, 1);
-
-        // Preview parabolic rebound trajectory dot arc
-        ctx.save();
-        ctx.globalAlpha = fade * 0.45;
-        ctx.setLineDash([4, 5]);
-        ctx.strokeStyle = this.theme.bounce;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        for (let s = 0; s <= 10; s++) {
-          const p = s / 10;
-          const rp = this.orbitR + Math.sin(p * Math.PI) * (this.orbitR * 1.45);
-          const ap = OrbitalMath.lerpAngle(n.angle, n.reboundAngle, p);
-          const px = this.cx + Math.cos(ap) * rp;
-          const py = this.cy + Math.sin(ap) * rp;
-          if (s === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.stroke();
-        ctx.restore();
-      } else {
-        // Stage 1: Airborne rebounding parabola from orbitR -> peak -> reboundAngle @ reboundTime
-        const airDur = Math.max(0.1, n.reboundTime - n.time);
-        const p = clamp((songTime - n.time) / airDur, 0, 1.05);
-        const r = this.orbitR + Math.sin(clamp(p, 0, 1) * Math.PI) * (this.orbitR * 1.45);
-        const ang = OrbitalMath.lerpAngle(n.angle, n.reboundAngle, clamp(p, 0, 1));
-        x = this.cx + Math.cos(ang) * r;
-        y = this.cy + Math.sin(ang) * r;
-        rot = ang + p * Math.PI * 2;
-      }
-
+    _renderStandardBlock(ctx, x, y, angle, fade) {
       ctx.save();
       ctx.globalAlpha = fade;
       ctx.translate(x, y);
-      ctx.rotate(rot);
-      ctx.fillStyle = this.theme.bounce;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.roundRect(-11.5, -11.5, 23, 23, 6);
-      ctx.fill();
-      ctx.stroke();
+      ctx.rotate(angle);
 
-      ctx.fillStyle = '#090d16';
-      ctx.font = '800 9.5px "Plus Jakarta Sans", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('2x', 0, 0.5);
+      // Subtle outer contrast halo so block pops cleanly over rings
+      ctx.fillStyle = this.theme.fg;
+      ctx.globalAlpha = fade * 0.22;
+      ctx.fillRect(-13, -13, 26, 26);
+
+      ctx.globalAlpha = fade;
+      ctx.fillStyle = this.theme.fg;
+      ctx.strokeStyle = this.theme.stroke;
+      ctx.lineWidth = 3.2;
+      ctx.fillRect(-10, -10, 20, 20);
+      ctx.strokeRect(-10, -10, 20, 20);
+
+      // Signature Beatblock central dot [·]
+      ctx.fillStyle = this.theme.stroke;
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.9, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
 
-    _renderInverse(ctx, n, u) {
-      const fade = clamp((1.05 - u) * 3.0, 0.25, 1);
-      const sx = this.cx + Math.cos(n.angle) * (this.orbitR * 1.65);
-      const sy = this.cy + Math.sin(n.angle) * (this.orbitR * 1.65);
+    _renderInverseDiamond(ctx, n, u) {
+      const fade = clamp((1.05 - u) * 3.0, 0.28, 1);
+      const sx = this.cx + Math.cos(n.angle) * (this.orbitR * 1.55);
+      const sy = this.cy + Math.sin(n.angle) * (this.orbitR * 1.55);
       const ex = this.cx + Math.cos(n.exitAngle) * this.orbitR;
       const ey = this.cy + Math.sin(n.exitAngle) * this.orbitR;
 
       ctx.save();
       ctx.globalAlpha = fade;
 
-      ctx.setLineDash([5, 5]);
-      ctx.strokeStyle = 'rgba(192, 132, 252, 0.58)';
-      ctx.lineWidth = 2;
+      // Dashed cross-core sightline toward exit side (180°)
+      ctx.setLineDash([4, 5]);
+      ctx.strokeStyle = this.theme.sub;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(sx, sy);
       ctx.lineTo(ex, ey);
       ctx.stroke();
       ctx.setLineDash([]);
-
-      ctx.save();
-      ctx.translate(ex, ey);
-      ctx.rotate(n.exitAngle + Math.PI * 0.25);
-      ctx.strokeStyle = 'rgba(192, 132, 252, 0.78)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(-8.5, -8.5, 17, 17);
-      ctx.restore();
 
       let px;
       let py;
@@ -1103,19 +997,159 @@
         py = this.cy + Math.sin(n.exitAngle) * r;
       }
 
+      // Verified double-bordered Inverse Diamond with central dot
       ctx.translate(px, py);
       ctx.rotate((u >= 0.24 ? n.angle : n.exitAngle) + Math.PI * 0.25);
-      ctx.fillStyle = '#2e1065';
-      ctx.strokeStyle = '#c084fc';
-      ctx.lineWidth = 3;
+
+      ctx.fillStyle = this.theme.fg;
+      ctx.strokeStyle = this.theme.stroke;
+      ctx.lineWidth = 3.0;
+      ctx.fillRect(-11, -11, 22, 22);
+      ctx.strokeRect(-11, -11, 22, 22);
+
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(-6.5, -6.5, 13, 13);
+
+      ctx.fillStyle = this.theme.stroke;
       ctx.beginPath();
-      ctx.roundRect(-11.5, -11.5, 23, 23, 4);
+      ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    _renderBounceTriangle(ctx, n, songTime) {
+      let x;
+      let y;
+      let rot;
+      let fade = 1;
+
+      if (n.bounceStage === 0) {
+        const u = (n.time - songTime) / this.approachSec;
+        const curvedU = OrbitalMath.approachCurve(Math.max(-0.08, u));
+        const r = this.orbitR + curvedU * (this.spawnR - this.orbitR);
+        x = this.cx + Math.cos(n.angle) * r;
+        y = this.cy + Math.sin(n.angle) * r;
+        rot = n.angle + Math.PI; // pointing inward toward center
+        fade = clamp((1.05 - u) * 3.0, 0.28, 1);
+
+        // Dotted parabolic rebound arc preview
+        ctx.save();
+        ctx.globalAlpha = fade * 0.35;
+        ctx.setLineDash([4, 5]);
+        ctx.strokeStyle = this.theme.fg;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (let s = 0; s <= 10; s++) {
+          const p = s / 10;
+          const rp = this.orbitR + Math.sin(p * Math.PI) * (this.orbitR * 1.45);
+          const ap = OrbitalMath.lerpAngle(n.angle, n.reboundAngle, p);
+          const px = this.cx + Math.cos(ap) * rp;
+          const py = this.cy + Math.sin(ap) * rp;
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        const airDur = Math.max(0.1, n.reboundTime - n.time);
+        const p = clamp((songTime - n.time) / airDur, 0, 1.05);
+        const r = this.orbitR + Math.sin(clamp(p, 0, 1) * Math.PI) * (this.orbitR * 1.45);
+        const ang = OrbitalMath.lerpAngle(n.angle, n.reboundAngle, clamp(p, 0, 1));
+        x = this.cx + Math.cos(ang) * r;
+        y = this.cy + Math.sin(ang) * r;
+        rot = ang + p * Math.PI * 2;
+      }
+
+      // Verified equilateral Triangle with halo & central dot
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+
+      const drawTri = (rad) => {
+        ctx.beginPath();
+        ctx.moveTo(rad, 0);
+        ctx.lineTo(-rad * 0.72, -rad * 0.88);
+        ctx.lineTo(-rad * 0.72, rad * 0.88);
+        ctx.closePath();
+      };
+
+      ctx.strokeStyle = this.theme.fg;
+      ctx.lineWidth = 5;
+      ctx.globalAlpha = fade * 0.25;
+      drawTri(14);
+      ctx.stroke();
+
+      ctx.globalAlpha = fade;
+      ctx.fillStyle = this.theme.fg;
+      ctx.strokeStyle = this.theme.stroke;
+      ctx.lineWidth = 3.0;
+      drawTri(13.5);
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = '#f5f3ff';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(-4.5, -4.5, 9, 9);
+      ctx.fillStyle = this.theme.stroke;
+      ctx.beginPath();
+      ctx.arc(-2, 0, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    _renderSideIBeam(ctx, x, y, n, fade) {
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.translate(x, y);
+      ctx.rotate(n.angle);
+
+      // Radially-oriented flanged I-beam bar [I]
+      ctx.fillStyle = this.theme.fg;
+      ctx.strokeStyle = this.theme.stroke;
+      ctx.lineWidth = 2.8;
+
+      ctx.beginPath();
+      ctx.moveTo(-12, -8);
+      ctx.lineTo(12, -8);
+      ctx.lineTo(12, -4);
+      ctx.lineTo(6, -4);
+      ctx.lineTo(6, 4);
+      ctx.lineTo(12, 4);
+      ctx.lineTo(12, 8);
+      ctx.lineTo(-12, 8);
+      ctx.lineTo(-12, 4);
+      ctx.lineTo(-6, 4);
+      ctx.lineTo(-6, -4);
+      ctx.lineTo(-12, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Central dot
+      ctx.fillStyle = this.theme.stroke;
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tangential chevron indicators (<< [I] >> in lenient/auto, directional in default)
+      const drawChevron = (side, offset) => {
+        ctx.strokeStyle = this.theme.fg;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(-3.5, side * (offset - 3.5));
+        ctx.lineTo(0, side * offset);
+        ctx.lineTo(3.5, side * (offset - 3.5));
+        ctx.stroke();
+      };
+
+      if (this.sideMode === 'default') {
+        const s = n.direction >= 0 ? 1 : -1;
+        drawChevron(s, 14);
+        drawChevron(s, 19);
+      } else {
+        drawChevron(1, 14);
+        drawChevron(1, 19);
+        drawChevron(-1, 14);
+        drawChevron(-1, 19);
+      }
       ctx.restore();
     }
 
@@ -1123,11 +1157,14 @@
       ctx.save();
       ctx.globalAlpha = fade;
       ctx.translate(x, y);
-      ctx.rotate(songTime * 4.5 + angle);
+      ctx.rotate(angle + songTime * 1.4);
 
-      const outer = 14.5;
-      const inner = 9;
-      ctx.fillStyle = '#f43f5e';
+      // Spiky dark square with bright high-contrast outer outline
+      const outer = 15.5;
+      const inner = 9.5;
+      ctx.fillStyle = this.theme.mine;
+      ctx.strokeStyle = this.theme.mineStroke;
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
       for (let k = 0; k < 16; k++) {
         const rr = k % 2 === 0 ? outer : inner;
@@ -1137,264 +1174,282 @@
       }
       ctx.closePath();
       ctx.fill();
+      ctx.stroke();
 
-      ctx.fillStyle = '#18080e';
+      // Signature #-grid crosshatch inside mine
+      ctx.strokeStyle = this.theme.mineStroke;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.rotate(-(songTime * 4.5 + angle));
-      ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#fda4af';
-      ctx.fillText('!', 0, 0.5);
+      ctx.moveTo(-5, -3);
+      ctx.lineTo(5, -3);
+      ctx.moveTo(-5, 3);
+      ctx.lineTo(5, 3);
+      ctx.moveTo(-3, -5);
+      ctx.lineTo(-3, 5);
+      ctx.moveTo(3, -5);
+      ctx.lineTo(3, 5);
+      ctx.stroke();
       ctx.restore();
     }
 
-    _renderHold(ctx, n, songTime) {
-      const steps = 16;
+    _renderHoldRibbon(ctx, n, songTime) {
+      const steps = 24;
+      const span = Math.max(0.05, n.endTime - n.time);
+
+      const tracePath = () => {
+        ctx.beginPath();
+        let started = false;
+        for (let s = 0; s <= steps; s++) {
+          const u = s / steps;
+          const sampleT = n.time + span * u;
+          if (sampleT < songTime) continue;
+          const dt = sampleT - songTime;
+          const r = this.orbitR + OrbitalMath.approachCurve(Math.max(0, dt / this.approachSec)) * (this.spawnR - this.orbitR);
+          const ang = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, u);
+          const px = this.cx + Math.cos(ang) * r;
+          const py = this.cy + Math.sin(ang) * r;
+          if (!started) {
+            ctx.moveTo(px, py);
+            started = true;
+          } else {
+            ctx.lineTo(px, py);
+          }
+        }
+      };
+
       ctx.save();
       ctx.lineCap = 'round';
-      ctx.lineWidth = 10;
-      ctx.strokeStyle = n.hit ? this.theme.primary : this.theme.secondary;
-      ctx.globalAlpha = n.hit ? 0.85 : 0.65;
-      ctx.beginPath();
+      ctx.lineJoin = 'round';
 
-      for (let s = 0; s <= steps; s++) {
-        const u = s / steps;
-        const sampleT = n.time + (n.endTime - n.time) * u;
-        if (sampleT < songTime) continue;
-        const dt = sampleT - songTime;
-        const r = this.orbitR + OrbitalMath.approachCurve(Math.max(0, dt / this.approachSec)) * (this.spawnR - this.orbitR);
-        const ang = OrbitalMath.lerpAngle(n.angle, n.endAngle, u);
-        const px = this.cx + Math.cos(ang) * r;
-        const py = this.cy + Math.sin(ang) * r;
-        if (s === 0 || (n.time + (n.endTime - n.time) * ((s - 1) / steps)) < songTime) {
-          ctx.moveTo(px, py);
-        } else {
-          ctx.lineTo(px, py);
-        }
-      }
+      // Outer thick casing
+      tracePath();
+      ctx.lineWidth = 15;
+      ctx.strokeStyle = this.theme.stroke;
       ctx.stroke();
 
-      const headDt = Math.max(0, n.time - songTime);
-      const headR = this.orbitR + OrbitalMath.approachCurve(headDt / this.approachSec) * (this.spawnR - this.orbitR);
-      const curProg = songTime <= n.time ? 0 : clamp((songTime - n.time) / Math.max(0.05, n.endTime - n.time), 0, 1);
-      const headAng = OrbitalMath.lerpAngle(n.angle, n.endAngle, curProg);
-      const hx = this.cx + Math.cos(headAng) * headR;
-      const hy = this.cy + Math.sin(headAng) * headR;
-
-      ctx.globalAlpha = 1;
-      ctx.beginPath();
-      ctx.arc(hx, hy, 10, 0, Math.PI * 2);
-      ctx.fillStyle = '#ffffff';
-      ctx.fill();
-      ctx.strokeStyle = this.theme.secondary;
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    _drawSinglePaddleArc(ctx, angle, renderR, isTwin = false) {
-      const halfArc = this.paddle.widthRad * 0.5;
-      const startA = angle - halfArc;
-      const endA = angle + halfArc;
-
-      // Dark outer Beatblock bumper silhouette outline
-      ctx.beginPath();
-      ctx.arc(this.cx, this.cy, renderR, startA, endA);
-      ctx.lineCap = 'round';
-      ctx.lineWidth = 15 + this.catchFlash * 3 + this.slashFlash * 4;
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+      // Solid inner ribbon body
+      tracePath();
+      ctx.lineWidth = 9.5;
+      ctx.strokeStyle = n.hit ? this.theme.accent : this.theme.fg;
       ctx.stroke();
 
-      // Inner Violet Inverse-Catch Back Rim (primary shield only)
-      if (!isTwin) {
+      // Circular (·) caps on head and tail
+      const drawCap = (tSample, u) => {
+        const dt = Math.max(0, tSample - songTime);
+        const r = this.orbitR + OrbitalMath.approachCurve(dt / this.approachSec) * (this.spawnR - this.orbitR);
+        const ang = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, u);
+        const cxC = this.cx + Math.cos(ang) * r;
+        const cyC = this.cy + Math.sin(ang) * r;
         ctx.beginPath();
-        ctx.arc(this.cx, this.cy, Math.max(16, renderR - 6), startA + 0.05, endA - 0.05);
-        ctx.lineCap = 'round';
-        ctx.lineWidth = 3.5 + this.paddle.backFlare * 3.5;
-        ctx.strokeStyle = this.paddle.backFlare > 0.1 ? '#e9d5ff' : 'rgba(168, 85, 247, 0.78)';
-        ctx.stroke();
-      }
-
-      // Main Front Shield Color Body
-      ctx.beginPath();
-      ctx.arc(this.cx, this.cy, renderR, startA, endA);
-      ctx.lineCap = 'round';
-      ctx.lineWidth = 10 + this.catchFlash * 3 + this.slashFlash * 4;
-      ctx.strokeStyle = this.slashFlash > 0.15
-        ? this.theme.accent
-        : (isTwin ? this.theme.accent : (this.judgment.overdriveActive ? this.theme.accent : this.theme.primary));
-      ctx.stroke();
-
-      // Crisp Inner White Arcade Core
-      ctx.beginPath();
-      ctx.arc(this.cx, this.cy, renderR, startA, endA);
-      ctx.lineCap = 'round';
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = '#ffffff';
-      ctx.stroke();
-
-      // Amber Side-Edge Flank Tips
-      const tipCol = this.paddle.sideFlare > 0.1 ? '#fef08a' : '#fb923c';
-      for (const edgeAng of [startA, endA]) {
-        ctx.fillStyle = tipCol;
-        ctx.beginPath();
-        ctx.arc(this.cx + Math.cos(edgeAng) * renderR, this.cy + Math.sin(edgeAng) * renderR, 4.2 + this.paddle.sideFlare * 2, 0, Math.PI * 2);
+        ctx.arc(cxC, cyC, 9.5, 0, Math.PI * 2);
+        ctx.fillStyle = this.theme.fg;
         ctx.fill();
+        ctx.lineWidth = 2.8;
+        ctx.strokeStyle = this.theme.stroke;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(cxC, cyC, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = this.theme.stroke;
+        ctx.fill();
+      };
+
+      const curProg = songTime <= n.time ? 0 : clamp((songTime - n.time) / span, 0, 1);
+      drawCap(Math.max(n.time, songTime), curProg);
+      if (n.endTime - songTime <= this.approachSec * 1.15) {
+        drawCap(n.endTime, 1);
       }
+      ctx.restore();
     }
 
-    _renderPaddle(ctx, dt) {
-      const halfArc = this.paddle.widthRad * 0.5;
-      const renderR = this.orbitR + this.paddle.recoilPos;
+    _renderMineHoldRibbon(ctx, n, songTime) {
+      const steps = 24;
+      const span = Math.max(0.05, n.endTime - n.time);
 
-      for (let i = this.paddleTrail.length - 1; i >= 0; i--) {
-        const tr = this.paddleTrail[i];
-        tr.alpha -= dt * 5.2;
-        if (tr.alpha <= 0) {
-          this.paddleTrail.splice(i, 1);
-          continue;
-        }
+      const tracePath = () => {
         ctx.beginPath();
-        ctx.arc(this.cx, this.cy, renderR, tr.angle - halfArc * 0.85, tr.angle + halfArc * 0.85);
-        ctx.strokeStyle = this.judgment.overdriveActive ? this.theme.accent : this.theme.secondary;
-        ctx.globalAlpha = tr.alpha * 0.24;
-        ctx.lineWidth = 8;
-        ctx.lineCap = 'round';
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-      }
+        let started = false;
+        for (let s = 0; s <= steps; s++) {
+          const u = s / steps;
+          const sampleT = n.time + span * u;
+          if (sampleT < songTime) continue;
+          const dt = sampleT - songTime;
+          const r = this.orbitR + OrbitalMath.approachCurve(Math.max(0, dt / this.approachSec)) * (this.spawnR - this.orbitR);
+          const ang = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, u);
+          const px = this.cx + Math.cos(ang) * r;
+          const py = this.cy + Math.sin(ang) * r;
+          if (!started) {
+            ctx.moveTo(px, py);
+            started = true;
+          } else {
+            ctx.lineTo(px, py);
+          }
+        }
+      };
 
       ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(this.cx + Math.cos(this.paddle.angle) * (this.vinylR + 4), this.cy + Math.sin(this.paddle.angle) * (this.vinylR + 4));
-      ctx.lineTo(this.cx + Math.cos(this.paddle.angle) * (renderR - 6), this.cy + Math.sin(this.paddle.angle) * (renderR - 6));
-      ctx.strokeStyle = this.judgment.overdriveActive ? 'rgba(255, 209, 102, 0.25)' : 'rgba(255, 255, 255, 0.16)';
-      ctx.lineWidth = 1.5;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // High-contrast bright outer hazard casing
+      tracePath();
+      ctx.lineWidth = 14.5;
+      ctx.strokeStyle = this.theme.mineStroke;
       ctx.stroke();
 
-      if (this.slashFlash > 0.05) {
-        const flareR = renderR + (1 - this.slashFlash) * 34;
-        ctx.globalAlpha = this.slashFlash;
-        ctx.beginPath();
-        ctx.arc(this.cx, this.cy, flareR, this.paddle.angle - halfArc - 0.16, this.paddle.angle + halfArc + 0.16);
-        ctx.strokeStyle = this.theme.accent;
-        ctx.lineWidth = 5 * this.slashFlash;
-        ctx.lineCap = 'round';
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-      }
+      // Solid dark danger ribbon interior
+      tracePath();
+      ctx.lineWidth = 9.0;
+      ctx.strokeStyle = this.theme.mine;
+      ctx.stroke();
 
-      this._drawSinglePaddleArc(ctx, this.paddle.angle, renderR, false);
-      if (this.paddle.dualActive) {
-        this._drawSinglePaddleArc(ctx, OrbitalMath.oppositeAngle(this.paddle.angle), renderR, true);
+      // Thin inner parallel dashed hazard guide
+      tracePath();
+      ctx.setLineDash([5, 5]);
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = this.theme.mineStroke;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Spiky mine caps at active head and tail
+      const drawMineCap = (tSample, u) => {
+        const dt = Math.max(0, tSample - songTime);
+        const r = this.orbitR + OrbitalMath.approachCurve(dt / this.approachSec) * (this.spawnR - this.orbitR);
+        const ang = OrbitalMath.sampleSweepAngle(n.angle, n.angleDelta, u);
+        this._renderMine(ctx, this.cx + Math.cos(ang) * r, this.cy + Math.sin(ang) * r, ang, 1, songTime);
+      };
+
+      const curProg = songTime <= n.time ? 0 : clamp((songTime - n.time) / span, 0, 1);
+      drawMineCap(Math.max(n.time, songTime), curProg);
+      if (n.endTime - songTime <= this.approachSec * 1.15) {
+        drawMineCap(n.endTime, 1);
       }
       ctx.restore();
     }
 
     _renderEffects(ctx, dt) {
-      // Flying deflected Beatblock debris
+      // Crisp expanding hollow Hit-Impact Rings right at paddle contact point
+      for (let i = this.hitRings.length - 1; i >= 0; i--) {
+        const hr = this.hitRings[i];
+        hr.r += (hr.maxR - hr.r) * 0.24;
+        hr.alpha -= dt * 3.8;
+        if (hr.alpha <= 0) {
+          this.hitRings.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.globalAlpha = hr.alpha;
+        ctx.strokeStyle = hr.color;
+        ctx.lineWidth = hr.lineWidth;
+        ctx.beginPath();
+        ctx.arc(hr.x, hr.y, hr.r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Scalloped hollow dissolve puffs when mines pass safely
+      for (let i = this.minePuffs.length - 1; i >= 0; i--) {
+        const mp = this.minePuffs[i];
+        mp.r += (mp.maxR - mp.r) * 0.22;
+        mp.alpha -= dt * 3.2;
+        if (mp.alpha <= 0) {
+          this.minePuffs.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.globalAlpha = mp.alpha;
+        ctx.strokeStyle = mp.color;
+        ctx.lineWidth = 2.0;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(mp.x, mp.y, mp.r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Spinning deflected note silhouettes flying outward away from Cranky
       for (let i = this.deflectedBlocks.length - 1; i >= 0; i--) {
         const db = this.deflectedBlocks[i];
         db.x += db.vx * dt;
         db.y += db.vy * dt;
-        db.vx *= Math.exp(-2.8 * dt);
-        db.vy *= Math.exp(-2.8 * dt);
+        db.vx *= Math.exp(-2.6 * dt);
+        db.vy *= Math.exp(-2.6 * dt);
         db.rot += db.vrot * dt;
-        db.alpha -= dt * 2.8;
+        db.alpha -= dt * 2.9;
         if (db.alpha <= 0) {
           this.deflectedBlocks.splice(i, 1);
           continue;
         }
         ctx.save();
-        ctx.globalAlpha = db.alpha * 0.75;
+        ctx.globalAlpha = db.alpha * 0.85;
         ctx.translate(db.x, db.y);
         ctx.rotate(db.rot + (db.shape === 'diamond' ? Math.PI * 0.25 : 0));
-        ctx.strokeStyle = '#ffffff';
-        ctx.fillStyle = db.color;
-        ctx.lineWidth = 2;
-        const s = db.size * clamp(db.alpha, 0.3, 1);
-        ctx.beginPath();
-        ctx.roundRect(-s * 0.5, -s * 0.5, s, s, 3);
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      for (let i = this.shockwaves.length - 1; i >= 0; i--) {
-        const sw = this.shockwaves[i];
-        sw.r += (sw.maxR - sw.r) * 0.18;
-        sw.alpha -= dt * 2.7;
-        if (sw.alpha <= 0) {
-          this.shockwaves.splice(i, 1);
-          continue;
+        ctx.fillStyle = this.theme.fg;
+        ctx.strokeStyle = this.theme.stroke;
+        ctx.lineWidth = 2.2;
+        const s = db.size * clamp(db.alpha, 0.35, 1);
+        if (db.shape === 'triangle') {
+          ctx.beginPath();
+          ctx.moveTo(s * 0.7, 0);
+          ctx.lineTo(-s * 0.5, -s * 0.6);
+          ctx.lineTo(-s * 0.5, s * 0.6);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        } else if (db.shape === 'ibeam') {
+          ctx.fillRect(-s * 0.65, -s * 0.3, s * 1.3, s * 0.6);
+          ctx.strokeRect(-s * 0.65, -s * 0.3, s * 1.3, s * 0.6);
+        } else {
+          ctx.fillRect(-s * 0.5, -s * 0.5, s, s);
+          ctx.strokeRect(-s * 0.5, -s * 0.5, s, s);
         }
-        ctx.save();
-        ctx.globalAlpha = sw.alpha;
-        ctx.beginPath();
-        ctx.arc(this.cx, this.cy, sw.r, 0, Math.PI * 2);
-        ctx.strokeStyle = sw.color;
-        ctx.lineWidth = 3;
-        ctx.stroke();
         ctx.restore();
       }
 
+      // Square pixel debris sparks
       for (let i = this.particles.length - 1; i >= 0; i--) {
         const p = this.particles[i];
         p.x += p.vx * dt;
         p.y += p.vy * dt;
-        p.alpha -= dt * 2.5;
+        p.alpha -= dt * 3.0;
         if (p.alpha <= 0) {
           this.particles.splice(i, 1);
           continue;
         }
         ctx.globalAlpha = p.alpha;
         ctx.fillStyle = p.color;
-        if (p.square) {
-          ctx.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
-        } else {
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-          ctx.fill();
-        }
+        ctx.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
       }
       ctx.globalAlpha = 1;
 
+      // Minimal error-only text cues (NO judgment spam on clean hits!)
       for (let i = this.popups.length - 1; i >= 0; i--) {
         const pop = this.popups[i];
-        pop.y -= 24 * dt;
-        pop.alpha -= dt * 2.2;
+        pop.y -= 20 * dt;
+        pop.alpha -= dt * 2.5;
         if (pop.alpha <= 0) {
           this.popups.splice(i, 1);
           continue;
         }
         ctx.globalAlpha = clamp(pop.alpha, 0, 1);
-        ctx.font = '700 13.5px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '800 12px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
         ctx.fillStyle = pop.color;
         ctx.fillText(pop.text, pop.x, pop.y);
-        if (pop.sub) {
-          ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
-          ctx.fillStyle = '#e2e8f0';
-          ctx.fillText(pop.sub, pop.x, pop.y + 12);
-        }
         ctx.globalAlpha = 1;
       }
 
       for (let i = this.milestones.length - 1; i >= 0; i--) {
         const m = this.milestones[i];
-        m.y -= 14 * dt;
-        m.alpha -= dt * 0.75;
+        m.y -= 12 * dt;
+        m.alpha -= dt * 0.8;
         if (m.alpha <= 0) {
           this.milestones.splice(i, 1);
           continue;
         }
         ctx.save();
         ctx.globalAlpha = Math.min(1, m.alpha);
-        ctx.font = '800 18px "Plus Jakarta Sans", sans-serif';
+        ctx.font = '800 16px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
         ctx.fillStyle = m.color;
         ctx.fillText(m.text, this.cx, m.y);
@@ -1402,59 +1457,66 @@
       }
     }
 
-    _renderTimingMeter(ctx, w, h) {
-      const mw = 150;
+    _renderComboAndTiming(ctx, w, h) {
+      // Minimalist Beatblock bottom-left combo counter ("XXX combo!")
+      ctx.save();
+      ctx.font = '800 22px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = this.theme.fg;
+      ctx.globalAlpha = this.judgment.combo > 0 ? 0.94 : 0.45;
+      ctx.fillText(`${this.judgment.combo} combo!`, 22, h - 22);
+
+      // Compact multi-paddle badge if active
+      if (this.paddle.paddleCount >= 2) {
+        ctx.textAlign = 'center';
+        ctx.font = '800 11px "JetBrains Mono", monospace';
+        ctx.globalAlpha = 0.82;
+        ctx.fillStyle = this.theme.accent;
+        ctx.fillText(this.paddle.paddleCount === 3 ? 'TRIPLE PADDLE' : 'DUAL PADDLE', w * 0.5, h - 38);
+      }
+
+      if (this.judgment.overdriveReady && !this.judgment.overdriveActive) {
+        ctx.textAlign = 'right';
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        ctx.globalAlpha = 0.88;
+        ctx.fillStyle = this.theme.accent;
+        ctx.fillText('OVERDRIVE READY [RMB / SHIFT]', w - 22, h - 22);
+      }
+      ctx.restore();
+
+      // Subtle bottom-center timing tick bar
+      const mw = 136;
       const mx = w * 0.5;
       const my = h - 22;
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      ctx.fillRect(mx - mw * 0.5, my, mw, 3);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(mx - 1, my - 4, 2, 11);
+      ctx.fillStyle = this.theme.grid;
+      ctx.fillRect(mx - mw * 0.5, my, mw, 2.5);
+      ctx.fillStyle = this.theme.fg;
+      ctx.fillRect(mx - 1, my - 3.5, 2, 9.5);
 
       if (this.judgment.lastTimingErrorMs !== null && this.timingErrorAlpha > 0) {
         const norm = clamp(this.judgment.lastTimingErrorMs / this.chart.windows.goodMs, -1, 1);
         const px = mx + norm * (mw * 0.48);
         ctx.globalAlpha = this.timingErrorAlpha;
-        ctx.fillStyle = Math.abs(this.judgment.lastTimingErrorMs) <= this.chart.windows.perfectMs ? this.theme.primary : this.theme.secondary;
+        ctx.fillStyle = this.theme.fg;
         ctx.beginPath();
-        ctx.arc(px, my + 1.5, 4.5, 0, Math.PI * 2);
+        ctx.arc(px, my + 1.2, 4.0, 0, Math.PI * 2);
         ctx.fill();
         ctx.globalAlpha = 1;
       }
-
-      ctx.save();
-      ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillStyle = this.judgment.isFullCombo ? this.theme.accent : 'rgba(148, 163, 184, 0.55)';
-      ctx.fillText(this.judgment.isFullCombo ? '★ FC PACE' : 'ACTIVE', 16, h - 14);
-
-      if (this.paddle.dualActive) {
-        ctx.textAlign = 'center';
-        ctx.fillStyle = this.theme.accent;
-        ctx.fillText('◆ DUAL PADDLE ACTIVE! ◆', w * 0.5, h - 36);
-      }
-
-      if (this.judgment.overdriveReady && !this.judgment.overdriveActive) {
-        ctx.textAlign = 'right';
-        ctx.fillStyle = this.theme.accent;
-        ctx.fillText('OVERDRIVE SIAP! [KLIK KANAN / SHIFT]', w - 16, h - 14);
-      }
-      ctx.restore();
     }
 
     _renderCustomReticle(ctx) {
       ctx.save();
       ctx.translate(this.mouseX, this.mouseY);
-      const r = 9 + this.slashFlash * 6;
-      ctx.strokeStyle = this.judgment.overdriveActive ? this.theme.accent : this.theme.primary;
+      ctx.strokeStyle = this.theme.fg;
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.arc(0, 0, 8, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = this.theme.fg;
       ctx.beginPath();
-      ctx.arc(0, 0, 2.4, 0, Math.PI * 2);
+      ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -1463,13 +1525,13 @@
       if (songTime >= 0) return;
       const secLeft = Math.ceil(-songTime);
       ctx.save();
-      ctx.font = '800 38px "Plus Jakarta Sans", sans-serif';
+      ctx.font = '800 38px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillText(secLeft > 0 ? String(secLeft) : 'GO!', this.cx, this.cy - this.orbitR - 46);
-      ctx.font = '600 12.5px "Plus Jakarta Sans", sans-serif';
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillText('Blok & Bounce 2x: Tangkis Depan • Ungu Inverse: Tangkap Belakang • Hindari Ranjau Merah • Oranye: Sapu Samping', this.cx, this.cy + this.orbitR + 48);
+      ctx.fillStyle = this.theme.fg;
+      ctx.fillText(secLeft > 0 ? String(secLeft) : 'GO!', this.cx, this.cy - this.orbitR - 44);
+      ctx.font = '600 12px "Plus Jakarta Sans", sans-serif';
+      ctx.fillStyle = this.theme.sub;
+      ctx.fillText('100% Rotasi Mouse • Blok [·] Depan • Diamond Inverse Belakang • I-Beam Sapu Samping • Hindari Ranjau', this.cx, this.cy + this.orbitR + 46);
       ctx.restore();
     }
   }

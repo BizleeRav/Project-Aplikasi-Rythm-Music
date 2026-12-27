@@ -1,14 +1,14 @@
 {
-  "version": "2.0.2",
+  "version": "2.1.0",
   "desktop": {
-    "version": "2.0.2",
+    "version": "2.1.0",
     "githubRepo": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music",
-    "notes": "Fitur profil artis bisa diklik (seperti AuraSound) untuk Desktop & Mobile"
+    "notes": "Beatblock Authentic Overhaul: 100% rotasi murni, Mine Hold, Pinwheel 6-lengan, Triple Paddle, visual 2-warna & hit-ring"
   },
   "android": {
-    "versionCode": 19,
-    "versionName": "2.0.2",
+    "versionCode": 20,
+    "versionName": "2.1.0",
     "apkUrl": "https://github.com/BizleeRav/Project-Aplikasi-Rythm-Music/releases/latest/download/AuraBeat.apk",
-    "notes": "Fitur profil artis bisa diklik (seperti AuraSound) untuk Desktop & Mobile"
+    "notes": "Beatblock Authentic Overhaul: 100% rotasi murni, Mine Hold, Pinwheel 6-lengan, Triple Paddle, visual 2-warna & hit-ring"
   }
 }
